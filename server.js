@@ -374,7 +374,7 @@ async function prepareMedia(m, d, dl0, options) {
   options = options || {};
   const segmentSec = Math.max(30, Math.min(3600, parseInt(options.segmentSec, 10) || MEDIA_SEG_SEC));
   const maxSegments = Math.max(1, Math.min(90, parseInt(options.maxSegments, 10) || MEDIA_MAX_SEGS));
-  const base = 'mf' + crypto.createHash('sha1').update(m.u).digest('hex').slice(0, 12);
+  const base = options.numericFiles ? 'podcast' : 'mf' + crypto.createHash('sha1').update(m.u).digest('hex').slice(0, 12);
   const key = d + '/' + base;
   const cached = mediaJobs[key];
   if (cached && !cached.err && (Date.now() - (cached.t || 0) < MEDIA_CACHE_TTL_MS)) {
@@ -487,7 +487,7 @@ async function prepareMedia(m, d, dl0, options) {
           continue;
         }
 
-        const segName = base + 'x' + String(nextIdx).padStart(3, '0');
+        const segName = options.numericFiles ? String(nextIdx).padStart(3, '0') : base + 'x' + String(nextIdx).padStart(3, '0');
         const buf = fs.readFileSync(curPath);
         fs.rmSync(curPath, { force: true }); // free disk and RAM immediately
         await upload(segName, buf, streamDl, d, 30000);
@@ -1167,6 +1167,7 @@ async function preparePodcastPlayer(item, s) {
     type: 'playfile',
     title: 'נגן פודקאסטים',
     start: 'min',
+    file_amount_digits: '3-3',
     last_play_tfr: 'yes',
     save_last_play: 'yes',
     save_change_speed: 'yes',
@@ -1189,7 +1190,8 @@ async function preparePodcastPlayer(item, s) {
   // Seek keys are translated to an absolute episode position by /podcast-control.
   const job = await prepareMedia({ n: item.title, u: item.url }, dir, deadline, {
     segmentSec: PODCAST_SEG_SEC,
-    maxSegments: PODCAST_MAX_SEGS
+    maxSegments: PODCAST_MAX_SEGS,
+    numericFiles: true
   });
   if (!job || !job.parts || !job.parts.length) throw new Error('no podcast audio segment was prepared');
   s.podcastPlayback = { dir, item, job, segmentSec: PODCAST_SEG_SEC };
@@ -1985,7 +1987,7 @@ app.all('/podcast-control', async (req, res) => {
   const key = String(q.PressKey || q.pressKey || q.presskey || '').trim();
 
   const what = String(q.what || '');
-  const fileMatch = /x(\d{3})\.wav(?:$|[?#])/i.exec(what);
+  const fileMatch = /(?:^|\/)(\d{3})\.wav(?:$|[?#])/i.exec(what);
   const currentSegment = fileMatch ? Number(fileMatch[1]) : NaN;
 
   // At natural end of each chunk, ask the server for the next uploaded segment.

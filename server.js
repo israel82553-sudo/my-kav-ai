@@ -723,7 +723,7 @@ const parseList = t => {
   if (!m) return [];
   try { const a = JSON.parse(m[0]); return Array.isArray(a) ? a : []; } catch (e) { return []; }
 };
-const MEDIA_JSON_SYS = 'Search the web. Reply with ONLY a JSON array and no other text. Each item is an object {"title": string, "url": string}. ';
+const MEDIA_JSON_SYS = 'Return only a JSON array of objects with title and url. No markdown or extra text. ';
 async function jamendoSearch(s, query, sort, deadline) {
   const u = new URL(JAMENDO_BASE + '/tracks/');
   u.searchParams.set('client_id', JAMENDO_ID);
@@ -784,7 +784,7 @@ async function searchMedia(s, query, deadline, sort, mediaType) {
 
   if (!query || !GROQ_KEYS.length) return { error: 'nothing found' };
   try {
-    const t = await groqText(MEDIA_JSON_SYS + 'Return up to 6 results for the request. title = the song, podcast episode or file name (with the artist/show when known), in its original language. url = a direct link to an audio or video file (mp3, m4a, mp4, wav) when you found one, otherwise an empty string.', query, deadline, 35000);
+    const t = await groqText(MEDIA_JSON_SYS + 'Find up to 6 playable results. Use a direct audio/video file URL (mp3, m4a, mp4, wav); use an empty url if unavailable. Keep titles concise.', query, deadline, 35000);
     const items = parseList(t).map(x => ({ title: String((x && x.title) || '').replace(/\s+/g, ' ').trim().slice(0, 100), url: /^https?:\/\//i.test(String((x && x.url) || '')) ? String(x.url).trim() : '' })).filter(x => x.title);
     const seen = new Set();
     s.found = items.filter(x => !seen.has(x.title) && seen.add(x.title)).slice(0, 6);
@@ -797,7 +797,7 @@ async function searchMedia(s, query, deadline, sort, mediaType) {
   }
 }
 async function findMediaUrls(title, deadline) {
-  const t = await groqText(MEDIA_JSON_SYS + 'Find direct links to an audio or video file (mp3, m4a, mp4, wav) of the requested item. Return up to 4 items, title = the file name, url = the direct link to the file itself and not to a web page.', title, deadline, 35000);
+  const t = await groqText(MEDIA_JSON_SYS + 'Find up to 4 direct audio/video file URLs for this item. Do not return web pages.', title, deadline, 35000);
   return parseList(t).map(x => String((x && x.url) || '').trim()).filter(u => /^https?:\/\//i.test(u)).slice(0, 4);
 }
 async function prepareFound(item, d) {

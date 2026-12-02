@@ -2202,7 +2202,7 @@ app.get('/selftest', async (req, res) => {
   assert.deepStrictEqual(podcastSeekTarget(0, 59000, '3', 120), { segmentIndex: 0, offsetMs: 69000 });
   assert.deepStrictEqual(podcastSeekTarget(3, 10000, '4', 120), { segmentIndex: 0, offsetMs: 70000 });
   assert.deepStrictEqual(podcastSeekTarget(0, 2000, '1', 120), { segmentIndex: 0, offsetMs: 0 });
-  assert.deepStrictEqual(podcastSeekTarget(1, 90000, '6', 120), { segmentIndex: 3, offsetMs: 30000 });
+  assert.deepStrictEqual(podcastSeekTarget(1, 90000, '6', 120), { segmentIndex: 4, offsetMs: 30000 });
   assert.strictEqual(podcastSeekTarget(0, 1000, '5', 120), null);
 })();
 

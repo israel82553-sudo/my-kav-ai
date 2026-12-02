@@ -2197,6 +2197,11 @@ app.get('/selftest', async (req, res) => {
   assert.strictEqual(type('7755552224'), 'שלום');
   assert.strictEqual(type('33300'), '');
   assert.strictEqual(decodeXml('&#8217; &#x5D0; &amp;'), "’ א &");
+  assert.deepStrictEqual(podcastSeekTarget(0, 59000, '3', 120), { segmentIndex: 0, offsetMs: 69000 });
+  assert.deepStrictEqual(podcastSeekTarget(3, 10000, '4', 120), { segmentIndex: 0, offsetMs: 70000 });
+  assert.deepStrictEqual(podcastSeekTarget(0, 2000, '1', 120), { segmentIndex: 0, offsetMs: 0 });
+  assert.deepStrictEqual(podcastSeekTarget(1, 90000, '6', 120), { segmentIndex: 3, offsetMs: 30000 });
+  assert.strictEqual(podcastSeekTarget(0, 1000, '5', 120), null);
 })();
 
 app.use((err, req, res, next) => {

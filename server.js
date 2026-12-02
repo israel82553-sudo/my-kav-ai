@@ -357,7 +357,7 @@ const MEDIA_DECL = {
 // downloads the file safely (with SSRF checks), converts and slices into phone wav segments (8 kHz mono) so playback starts immediately
 const MEDIA_SEG_SEC = Math.min(300, Math.max(30, parseInt(process.env.MEDIA_SEG_SEC, 10) || 120)); // 2-minute chunks by default
 const MEDIA_MAX_SEGS = Math.min(90, Math.max(1, parseInt(process.env.MEDIA_MAX_SEGS, 10) || 45)); // up to 90 minutes total
-const PODCAST_SEG_SEC = Math.max(30, Math.min(300, parseInt(process.env.PODCAST_SEG_SEC, 10) || 120));
+const PODCAST_SEG_SEC = Math.max(30, Math.min(300, parseInt(process.env.PODCAST_SEG_SEC, 10) || 60));
 const PODCAST_MAX_SEGS = Math.max(1, Math.min(90, parseInt(process.env.PODCAST_MAX_SEGS, 10) || 90));
 const MEDIA_CACHE_TTL_MS = 2 * 3600 * 1000; // keep cached job metadata for 2 hours max
 const mediaJobs = {}; // key -> { parts: [], done: false, err: null, t: number, firstReady: Promise }

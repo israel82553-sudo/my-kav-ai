@@ -1179,6 +1179,7 @@ async function preparePodcastPlayer(item, s) {
     api_link: podcastControlUrl(),
     api_url_post: 'yes',
     playfile_end_goto: '/2',
+    after_play: 'send_to_api',
     play_beep: 'no',
     say_length: 'no',
     say_file_number: 'no'
@@ -1983,11 +1984,26 @@ app.all('/podcast-control', async (req, res) => {
   if (!s || !s.podcastFlow || !s.podcastPlayback) return res.send('noop=no podcast session');
   const key = String(q.PressKey || q.pressKey || q.presskey || '').trim();
 
+  const what = String(q.what || '');
+  const fileMatch = /x(\d{3})\.wav(?:$|[?#])/i.exec(what);
+  const currentSegment = fileMatch ? Number(fileMatch[1]) : NaN;
+
+  // At natural end of each chunk, ask the server for the next uploaded segment.
+  // This avoids relying on Yemot refreshing a folder listing while files are still being uploaded.
+  if (!key && Number(q.PlayStop) === -1 && Number.isInteger(currentSegment)) {
+    const nextFile = await podcastPartAt(s.podcastPlayback, currentSegment + 1, 45000);
+    if (nextFile) {
+      return res.send('go_to_folder_and_play=' + s.podcastPlayback.dir + ',' + nextFile + ',0');
+    }
+    if (s.podcastPlayback.job.done) return res.send('go_to_folder=/2');
+    console.error(id, 'podcast segment not ready after wait', currentSegment + 1);
+    return res.send('go_to_folder=/2');
+  }
+
   // Yemot itself handles pause (5) and speed (7/9/0). Seek keys are routed here
   // so 5-minute jumps can cross the short WAV chunk boundaries.
   if (['1', '3', '4', '6'].includes(key)) {
-    const match = /x(\d{3})\.wav(?:$|[?#])/i.exec(String(q.what || ''));
-    const segmentIndex = match ? Number(match[1]) : NaN;
+    const segmentIndex = currentSegment;
     const playStopMs = Number(q.PlayStop);
     if (!Number.isInteger(segmentIndex) || !Number.isFinite(playStopMs) || playStopMs < 0) return res.send('noop=invalid playback position');
     const target = podcastSeekTarget(segmentIndex, playStopMs, key, s.podcastPlayback.segmentSec);

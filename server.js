@@ -37,6 +37,7 @@ const EXT = (process.env.EXT_PATH || '1').replace(/^\/+|\/+$/g, '');
 const TOKEN = String(process.env.YEMOT_TOKEN ||
   (process.env.YEMOT_API_USERNAME && process.env.YEMOT_API_PASSWORD ? process.env.YEMOT_API_USERNAME + ':' + process.env.YEMOT_API_PASSWORD : '')).trim();
 const API_SECRET = String(process.env.API_SECRET || '').trim();
+const PODCAST_PUBLIC_URL = String(process.env.PODCAST_PUBLIC_URL || process.env.RENDER_EXTERNAL_URL || 'https://my-kav-ai-jm11.onrender.com').replace(/\/+$/g, '');
 const MAX_TURNS_PER_HOUR = Math.max(0, parseInt(process.env.MAX_TURNS_PER_HOUR, 10) || 40);
 
 const safeEq = (a, b) => {
@@ -85,6 +86,7 @@ const sp = s => String(s).replace(/[.\-"'&|,=]/g, ' ').replace(/\s+/g, ' ').trim
 const VOICE_CTL = ' אם המשתמש מבקש לשנות את הקול, את קצב הדיבור או את אורך התשובות, התחל את התשובה בתג מתאים ואחריו אשר בקצרה במשפט אחד. התגים: [[VOICE:male]] לקול גברי, [[VOICE:female]] לקול נשי, [[VOICE:default]] לקול הרגיל, [[PACE:slow]] לדיבור לאט, [[PACE:fast]] לדיבור מהר, [[PACE:normal]] לקצב רגיל, [[LEN:short]] כשהמשתמש מבקש תשובות קצרות יותר, למשל: קצר את התשובה, תקצר, תענה קצר, בקצרה, בקיצור, [[LEN:long]] כשהוא מבקש לחזור לתשובות מפורטות או להרחיב. בקשה כזאת מתייחסת תמיד לאורך התשובות שלך ולא לחפץ או לנושא כלשהו, גם כשהיא מופיעה באותו משפט עם שאלה, ואז ענה על השאלה בקצרה. בקשת המשתמש לגבי אורך התשובה גוברת על כל הנחיית אורך אחרת, ולכן כבר בתשובה הזאת עצמה ענה לפי הבקשה החדשה, ואם יש בבקשה גם שאלה ענה עליה. אפשר לשלב כמה תגים. זה היוצא מן הכלל היחיד לכלל הסימנים המיוחדים. השתמש בתגים רק כשהמשתמש ביקש במפורש שינוי כזה, ולעולם אל תזכיר אותם בטקסט אחר.';
 const SEARCH_HINT = ' יש לך כלי חיפוש באינטרנט בשם web_search. הפעל אותו בכל פעם שהמשתמש מבקש לחפש באינטרנט או באתר מסוים, או כשהוא שואל על חדשות, אירועים עדכניים, מזג אוויר, תוצאות ספורט, מחירים או כל מידע שדורש נתונים מהרשת. אם הוא ביקש אתר מסוים, העבר את שמו בשדה site. אחרי החיפוש ענה בצורה ברורה ומפורטת בלי להקריא כתובות אתרים.';
 const FOUND_HINT = ' יש לך כלי search_media לחיפוש פודקאסטים, פרקים, שירים וקבצי שמע שאפשר להאזין להם, וכלי play_found להשמעת אחת התוצאות. אם המשתמש ביקש לחפש פודקאסט או שיר, הפעל search_media עם שאילתה מתאימה (לפודקאסטים העבר type="podcast"). אחרי שקיבלת את התוצאות הקרא אותן בקצרה, כל אחת עם מספר במילים ואחריו השם, ושאל איזו לנגן. כשהמשתמש מבקש לנגן אחת מהן, לפי מספר או לפי שם, הפעל play_found עם המספר, ואז אמור משפט קצר אחד שאתה מנגן עכשיו. אל תקריא כתובות.';
+const PODCAST_EXTRA = 'זאת שלוחת פודקאסטים בלבד. חפש פודקאסטים ופרקים באמצעות search_media עם type="podcast". הצג עד שש תוצאות ממוספרות ושאל איזו להשמיע. אל תפעיל זיהוי קולי במהלך ההשמעה. לאחר בחירת פרק הפעל play_found. אם אין תוצאות, בקש ניסוח חיפוש אחר. שאלות שאינן קשורות לפודקאסטים: הסבר בקצרה ששלוחה זו מיועדת לפודקאסטים בלבד.';
 // audio or video files from the internet that the caller can ask to play ("נגן את הקובץ"); the owner lists them in MEDIA_FILES: [{"n":"name","u":"https://.../file.mp3"}]
 let MEDIA = [];
 try { MEDIA = JSON.parse(process.env.MEDIA_FILES || '[]'); } catch (e) { MEDIA = []; }
@@ -355,6 +357,8 @@ const MEDIA_DECL = {
 // downloads the file safely (with SSRF checks), converts and slices into phone wav segments (8 kHz mono) so playback starts immediately
 const MEDIA_SEG_SEC = Math.min(300, Math.max(30, parseInt(process.env.MEDIA_SEG_SEC, 10) || 120)); // 2-minute chunks by default
 const MEDIA_MAX_SEGS = Math.min(90, Math.max(1, parseInt(process.env.MEDIA_MAX_SEGS, 10) || 45)); // up to 90 minutes total
+const PODCAST_SEG_SEC = Math.max(30, Math.min(300, parseInt(process.env.PODCAST_SEG_SEC, 10) || 60));
+const PODCAST_MAX_SEGS = Math.max(1, Math.min(90, parseInt(process.env.PODCAST_MAX_SEGS, 10) || 90));
 const MEDIA_CACHE_TTL_MS = 2 * 3600 * 1000; // keep cached job metadata for 2 hours max
 const mediaJobs = {}; // key -> { parts: [], done: false, err: null, t: number, firstReady: Promise }
 
@@ -366,8 +370,11 @@ setInterval(() => {
   }
 }, 900000).unref();
 
-async function prepareMedia(m, d, dl0) {
-  const base = 'mf' + crypto.createHash('sha1').update(m.u).digest('hex').slice(0, 12);
+async function prepareMedia(m, d, dl0, options) {
+  options = options || {};
+  const segmentSec = Math.max(30, Math.min(3600, parseInt(options.segmentSec, 10) || MEDIA_SEG_SEC));
+  const maxSegments = Math.max(1, Math.min(90, parseInt(options.maxSegments, 10) || MEDIA_MAX_SEGS));
+  const base = options.numericFiles ? 'podcast' : 'mf' + crypto.createHash('sha1').update(m.u).digest('hex').slice(0, 12);
   const key = d + '/' + base;
   const cached = mediaJobs[key];
   if (cached && !cached.err && (Date.now() - (cached.t || 0) < MEDIA_CACHE_TTL_MS)) {
@@ -416,14 +423,14 @@ async function prepareMedia(m, d, dl0) {
 
       // Stream download directly into ffmpeg while slicing into MEDIA_SEG_SEC wav segments in real time
       const { spawn } = require('child_process');
-      const maxDur = MEDIA_SEG_SEC * MEDIA_MAX_SEGS;
+      const maxDur = segmentSec * maxSegments;
       ff = spawn(FFMPEG, [
         '-y', '-v', 'error',
         '-protocol_whitelist', 'file,pipe',
         '-i', 'pipe:0',
         '-vn', '-t', String(maxDur),
         '-ar', '8000', '-ac', '1', '-c:a', 'pcm_s16le',
-        '-f', 'segment', '-segment_time', String(MEDIA_SEG_SEC), '-reset_timestamps', '1',
+        '-f', 'segment', '-segment_time', String(segmentSec), '-reset_timestamps', '1',
         path.join(dir, 'p%03d.wav')
       ], { stdio: ['pipe', 'ignore', 'pipe'] });
 
@@ -466,7 +473,7 @@ async function prepareMedia(m, d, dl0) {
       let ffFinished = false;
       ffExit.then(() => { ffFinished = true; }, () => { ffFinished = true; });
 
-      while (nextIdx < MEDIA_MAX_SEGS) {
+      while (nextIdx < maxSegments) {
         const curName = 'p' + String(nextIdx).padStart(3, '0') + '.wav';
         const nextName = 'p' + String(nextIdx + 1).padStart(3, '0') + '.wav';
         const curPath = path.join(dir, curName);
@@ -480,7 +487,7 @@ async function prepareMedia(m, d, dl0) {
           continue;
         }
 
-        const segName = base + 'x' + String(nextIdx).padStart(3, '0');
+        const segName = options.numericFiles ? String(nextIdx).padStart(3, '0') : base + 'x' + String(nextIdx).padStart(3, '0');
         const buf = fs.readFileSync(curPath);
         fs.rmSync(curPath, { force: true }); // free disk and RAM immediately
         await upload(segName, buf, streamDl, d, 30000);
@@ -813,11 +820,21 @@ async function prepareFound(item, d) {
   throw new Error('no playable file found');
 }
 function startFound(s, n) {
-  const item = ((s && s.found) || [])[Number(n) - 1];
+  const index = Number(n) - 1;
+  const item = ((s && s.found) || [])[index];
   if (!item) return { error: 'no such result' };
   s.mediaJob = null;
   s.mediaIdx = 0;
-  s.mediaP = prepareFound(item, s.d).catch(e => { console.error('media failed:', String(e.message).slice(0, 150)); return { error: e.message }; });
+  if (s.podcastFlow) {
+    s.currentFoundIndex = index;
+    s.lastPodcast = { title: String(item.title || '').slice(0, 120), url: item.url, src: 'podcast' };
+    s.mediaP = preparePodcastPlayer(item, s).then(r => {
+      savePodcastBookmark(s, s.lastPodcast).catch(() => {});
+      return r;
+    }).catch(e => { console.error('podcast player preparation failed:', String(e.message).slice(0, 150)); return { error: e.message }; });
+  } else {
+    s.mediaP = prepareFound(item, s.d).catch(e => { console.error('media failed:', String(e.message).slice(0, 150)); return { error: e.message }; });
+  }
   return { status: 'the file will be played right after your reply', title: item.title };
 }
 
@@ -837,6 +854,10 @@ async function takeMedia(s, deadline) {
     sleep(left).then(() => ({ error: 'media first segment timeout' }))
   ]);
   s.mediaP = null;
+  if (r && r.playerTransfer) {
+    s.pendingPodcastPlayer = r;
+    return 'PODCAST_PLAYER_PENDING';
+  }
   if (r && r.parts && r.parts.length) {
     s.mediaJob = r;
     s.mediaIdx = 1;
@@ -1067,6 +1088,26 @@ async function upload(name, buf, deadline, d, ms) {
   throw new Error('upload failed ' + last);
 }
 
+async function updateYemotExtension(dir, settings, deadline) {
+  if (!TOKEN) throw new Error('YEMOT_TOKEN is empty');
+  const u = new URL('UpdateExtension', YM);
+  u.searchParams.set('token', TOKEN);
+  u.searchParams.set('path', 'ivr2:' + String(dir || '').replace(/^\/+/, ''));
+  for (const [key, value] of Object.entries(settings || {})) {
+    if (value !== undefined && value !== null) u.searchParams.set(key, String(value));
+  }
+  const r = await http(u.toString(), {}, 15000, deadline || Date.now() + 20000);
+  const body = await r.text();
+  if (!r.ok) throw new Error('UpdateExtension ' + r.status + ' ' + body.slice(0, 160));
+  try {
+    const j = JSON.parse(body);
+    if (j.responseStatus && j.responseStatus !== 'OK') throw new Error('UpdateExtension ' + JSON.stringify(j).slice(0, 160));
+  } catch (e) {
+    if (String(e.message).startsWith('UpdateExtension ')) throw e;
+  }
+  return body;
+}
+
 async function uploadText(name, text, deadline, d) {
   const what = yp(name + '.txt', d);
   let last = '';
@@ -1103,6 +1144,119 @@ async function downloadText(name, deadline, d) {
   return t;
 }
 
+function podcastControlUrl() {
+  return PODCAST_PUBLIC_URL + '/podcast-control' + (API_SECRET ? '?k=' + encodeURIComponent(API_SECRET) : '');
+}
+function podcastPlayerDir(s, item) {
+  if (!s.podcastAnonDir) s.podcastAnonDir = String(10000000 + crypto.randomInt(0, 90000000));
+  const owner = String(s.ph || s.podcastAnonDir).replace(/\D/g, '').slice(0, 15);
+  const digest = crypto.createHash('sha1').update(String(item.url || '')).digest('hex');
+  const episode = String(10000000 + (parseInt(digest.slice(0, 8), 16) % 90000000));
+  return '/2/' + owner + '/' + episode;
+}
+async function preparePodcastPlayer(item, s) {
+  if (!item || !/^https?:\/\//i.test(String(item.url || ''))) throw new Error('podcast episode has no direct audio URL');
+  if (!FFMPEG) throw new Error('ffmpeg is required for podcast playback');
+  const dir = podcastPlayerDir(s, item);
+  const ownerDir = dir.split('/').slice(0, 3).join('/');
+  const deadline = Date.now() + 15 * 60 * 1000;
+
+  // Each caller and episode has its own playfile folder; Yemot stores this episode's last position there.
+  await updateYemotExtension(ownerDir, { type: 'menu', title: 'פודקאסטים' }, deadline);
+  await updateYemotExtension(dir, {
+    type: 'playfile',
+    title: 'נגן פודקאסטים',
+    start: 'min',
+    file_amount_digits: '3-3',
+    last_play_tfr: 'yes',
+    save_last_play: 'yes',
+    save_change_speed: 'yes',
+    control_play1: 'send_api',
+    control_play2: 'send_api',
+    control_play3: 'send_api',
+    control_play4: 'send_api',
+    control_play6: 'send_api',
+    control_play8: 'send_api',
+    api_link: podcastControlUrl(),
+    api_url_post: 'yes',
+    playfile_end_goto: '/2',
+    after_play: 'send_to_api',
+    play_beep: 'no',
+    say_length: 'no',
+    say_file_number: 'no'
+  }, deadline);
+
+  // Keep short, ordered WAV chunks: the native player streams them consecutively.
+  // Seek keys are translated to an absolute episode position by /podcast-control.
+  const job = await prepareMedia({ n: item.title, u: item.url }, dir, deadline, {
+    segmentSec: PODCAST_SEG_SEC,
+    maxSegments: PODCAST_MAX_SEGS,
+    numericFiles: true
+  });
+  if (!job || !job.parts || !job.parts.length) throw new Error('no podcast audio segment was prepared');
+  s.podcastPlayback = { dir, item, job, segmentSec: PODCAST_SEG_SEC };
+  return { playerTransfer: true, dir, file: job.parts[0], offsetMs: 0, title: item.title };
+}
+async function podcastPartAt(playback, index, waitMs = 12000) {
+  if (!playback || !playback.job || index < 0) return '';
+  const job = playback.job;
+  const until = Date.now() + waitMs;
+  while (index >= job.parts.length && !job.done && Date.now() < until) await sleep(250);
+  return job.parts[index] || '';
+}
+function podcastSeekTarget(segmentIndex, playStopMs, key, segmentSec) {
+  const jumps = { '1': -10000, '3': 10000, '4': -300000, '6': 300000 };
+  const jump = jumps[String(key)];
+  if (jump === undefined) return null;
+  const segmentMs = Math.max(1, Number(segmentSec) || PODCAST_SEG_SEC) * 1000;
+  const current = Math.max(0, Number(segmentIndex) || 0) * segmentMs + Math.max(0, Number(playStopMs) || 0);
+  const target = Math.max(0, current + jump);
+  return { segmentIndex: Math.floor(target / segmentMs), offsetMs: Math.floor(target % segmentMs) };
+}
+async function savePodcastBookmark(s, item) {
+  if (!s.ph || !item || !item.url) return;
+  const ownerDir = '/2/' + String(s.ph).replace(/\D/g, '').slice(0, 15);
+  const deadline = Date.now() + 30000;
+  try {
+    await updateYemotExtension(ownerDir, { type: 'menu', title: 'פודקאסטים' }, deadline);
+    const results = (Array.isArray(s.found) ? s.found : []).slice(0, 6)
+      .filter(x => x && /^https?:\/\//i.test(String(x.url || '')))
+      .map(x => ({ title: String(x.title || '').slice(0, 120), url: String(x.url) }));
+    await uploadText('lastpodcast', JSON.stringify({
+      title: String(item.title || '').slice(0, 120),
+      url: String(item.url),
+      index: Number.isInteger(s.currentFoundIndex) ? s.currentFoundIndex : 0,
+      results
+    }), deadline, ownerDir);
+  } catch (e) {
+    console.error('podcast bookmark save failed:', String(e.message).slice(0, 120));
+  }
+}
+async function loadPodcastBookmark(s) {
+  if (!s.ph) return null;
+  const ownerDir = '/2/' + String(s.ph).replace(/\D/g, '').slice(0, 15);
+  try {
+    const raw = await downloadText('lastpodcast', Date.now() + 12000, ownerDir);
+    const saved = JSON.parse(raw);
+    if (saved && saved.url && /^https?:\/\//i.test(String(saved.url))) {
+      const results = Array.isArray(saved.results) ? saved.results
+        .filter(x => x && /^https?:\/\//i.test(String(x.url || '')))
+        .slice(0, 6)
+        .map(x => ({ title: String(x.title || '').slice(0, 120), url: String(x.url), src: 'podcast' })) : [];
+      return {
+        item: { title: String(saved.title || 'הפרק האחרון'), url: String(saved.url), src: 'podcast' },
+        results,
+        index: Number.isInteger(saved.index) ? Math.max(0, Math.min(saved.index, Math.max(0, results.length - 1))) : 0
+      };
+    }
+  } catch (e) {}
+  return null;
+}
+async function ensurePodcastRootExtension() {
+  if (!TOKEN) return;
+  const link = PODCAST_PUBLIC_URL + '/yemot/2' + (API_SECRET ? '?k=' + encodeURIComponent(API_SECRET) : '');
+  await updateYemotExtension('/2', { type: 'api', api_link: link, api_url_post: 'yes', title: 'פודקאסטים' }, Date.now() + 20000);
+}
 function del(name, d) {
   fetch(YM + 'FileAction?token=' + encodeURIComponent(TOKEN) + '&action=delete&what=' + encodeURIComponent(yp(name, d)), { signal: AbortSignal.timeout(8000) }).catch(() => {});
 }
@@ -1136,6 +1290,7 @@ const KB_START = sp('הקלד את השאלה. כל אות לפי מקומה ע�
 const KB_SHORT = sp('הקלד את השאלה ובסיום הקש סולמית');
 const MENU = sp('להקלטה הקש 1 להקלדה הקש 2');
 const MENU_OPEN = sp('להקלטת שאלה הקש 1 להקלדה הקש 2');
+const podcastMenu = s => s && s.lastPodcast ? sp('לחיפוש קולי הקש 1 לחיפוש בהקלדה הקש 2 להמשך האזנה אחרונה הקש 3') : sp('לחיפוש קולי הקש 1 לחיפוש בהקלדה הקש 2');
 const WAIT_SEC = Math.min(15, Math.max(2, parseInt(process.env.INPUT_WAIT_SEC, 10) || 7));
 const EMPTY = 'None';
 const TAP_EMPTY = ',No,no,no,,,,Ok,' + EMPTY;
@@ -1220,6 +1375,10 @@ async function kbStep(s, q, id, T0, first) {
 }
 async function turnStep(s, q, id, T0) {
   if (s.job) return holdStep(s, id);
+  if (s.podcastFlow && s.mode === 'player') {
+    s.mode = 'menu';
+    return tapAny(s, 't-' + sp('הפרק הסתיים או שחזרת מהנגן. בחר פעולה להמשך'), podcastMenu(s));
+  }
   if (s.mode === 'ans') {
     const d = digitsOf(q[s.p]);
     if (d) {
@@ -1232,12 +1391,29 @@ async function turnStep(s, q, id, T0) {
       const nextSeg = await nextMediaSegment(s);
       if (nextSeg) return ansFor(s, nextSeg);
     }
+    if (s.podcastFlow && s.afterAnswer === 'podcast-player' && s.pendingPodcastPlayer) {
+      const target = s.pendingPodcastPlayer;
+      s.afterAnswer = '';
+      s.mode = 'player';
+      return 'go_to_folder_and_play=' + target.dir + ',' + target.file + ',' + target.offsetMs;
+    }
     if (s.mode === 'ans') return tapAny(s, 't-' + KB_MORE);
   }
   if (s.mode === 'menu') {
     const d = digitsOf(q[s.p]);
     if (d === '1') { s.miss = 0; return askFor(s, recPre(s)); }
     if (d === '2') { s.miss = 0; s.buf = ''; const help = s.kbSeen ? KB_SHORT : KB_START; s.kbSeen = true; return kbAsk(s, 't-' + help); }
+    if (d === '3' && s.podcastFlow && s.lastPodcast) {
+      try {
+        const target = await preparePodcastPlayer(s.lastPodcast, s);
+        s.pendingPodcastPlayer = target;
+        s.mode = 'player';
+        return 'go_to_folder=' + target.dir;
+      } catch (e) {
+        console.error('podcast resume failed:', String(e.message).slice(0, 120));
+        return tapAny(s, 't-' + sp('לא הצלחתי להמשיך את ההאזנה האחרונה. אפשר לחפש מחדש'), podcastMenu(s));
+      }
+    }
     s.miss = (s.miss || 0) + 1;
     if (s.miss >= 3) return 'id_list_message=t-' + sp('להתראות');
     return tapAny(s, 't-' + sp(d ? 'המקש לא מוכר' : 'לא התקבלה בחירה'));
@@ -1351,7 +1527,9 @@ async function doTurn(s, q, id, T0, typed) {
     const t3 = Date.now();
     if (pcm && qAudio && s.save) { s.save.qa = qAudio; s.save.aa = pcm; }
     const media = await takeMedia(s, deadline);
-    const tail = media ? '.' + media : '';
+    const podcastTransfer = media === 'PODCAST_PLAYER_PENDING';
+    if (podcastTransfer) s.afterAnswer = 'podcast-player';
+    const tail = media && !podcastTransfer ? '.' + media : '';
     s.h.push(histQ, { role: 'model', parts: [{ text }] });
     if (s.h.length > 12) s.h = s.h.slice(-12);
 
@@ -1762,20 +1940,31 @@ app.all(['/yemot', '/yemot/:e'], async (req, res) => {
   const q = { ...req.query, ...req.body };
   const id = idOf(q);
   const T0 = Date.now();
-  const ext = EXTS[String(req.params.e || '')] || EXT_FIRST;
+  const isPodcastExtension = String(req.params.e || '') === '2';
+  const ext = isPodcastExtension ? { p: '2', d: '/2', sys: buildSys('2', PODCAST_EXTRA), g: sp('ברוכים הבאים לשלוחת הפודקאסטים') } : (EXTS[String(req.params.e || '')] || EXT_FIRST);
   try {
     if (q.hangup === 'yes') {
       endCall(id);
       return res.send('noop=bye');
     }
 
-    const s = calls[id] || (calls[id] = newSession(ext.d, ext.sys, ext.g, { ph: phoneOf(q) }));
+    const s = calls[id] || (calls[id] = newSession(ext.d, ext.sys, ext.g, { ph: phoneOf(q), podcastFlow: isPodcastExtension }));
+    if (isPodcastExtension) s.podcastFlow = true;
     s.t = Date.now();
 
     if (!s.mode) {
+      if (s.podcastFlow && !s.bookmarkLoaded) {
+        const saved = await loadPodcastBookmark(s);
+        if (saved) {
+          s.lastPodcast = saved.item;
+          s.found = saved.results;
+          s.currentFoundIndex = saved.index;
+        }
+        s.bookmarkLoaded = true;
+      }
       const hasGreet = (await Promise.all([greetFile(s.d, Date.now() + 4000), Promise.race([ensureBeep(s.d), sleep(5000).then(() => false)])]))[0];
       const g = hasGreet ? 'f-' + s.d + '/greet' : 't-' + s.g;
-      return res.send(tapAny(s, g, MENU_OPEN));
+      return res.send(tapAny(s, g, s.podcastFlow ? podcastMenu(s) : MENU_OPEN));
     }
     const inVal = q[s.p];
     console.log(id, 'req', s.mode || '-', 'inLen', inVal == null ? 0 : String(inVal).length);
@@ -1785,6 +1974,63 @@ app.all(['/yemot', '/yemot/:e'], async (req, res) => {
   } catch (e) {
     console.error(id, 'fatal', e.message);
     if (!res.headersSent) res.send('id_list_message=t-' + ERR);
+  }
+});
+
+app.all('/podcast-control', async (req, res) => {
+  res.type('text/plain');
+  if (!checkApiSecret(req)) return res.status(403).send('noop=unauthorized');
+  const q = { ...req.query, ...req.body };
+  const id = idOf(q);
+  const s = calls[id];
+  if (!s || !s.podcastFlow || !s.podcastPlayback) return res.send('noop=no podcast session');
+  const key = String(q.PressKey || q.pressKey || q.presskey || '').trim();
+
+  const what = String(q.what || '');
+  const fileMatch = /(?:^|\/)(\d{3})\.wav(?:$|[?#])/i.exec(what);
+  const currentSegment = fileMatch ? Number(fileMatch[1]) : NaN;
+
+  // At natural end of each chunk, ask the server for the next uploaded segment.
+  // This avoids relying on Yemot refreshing a folder listing while files are still being uploaded.
+  if (!key && Number(q.PlayStop) === -1 && Number.isInteger(currentSegment)) {
+    const nextFile = await podcastPartAt(s.podcastPlayback, currentSegment + 1, 45000);
+    if (nextFile) {
+      return res.send('go_to_folder_and_play=' + s.podcastPlayback.dir + ',' + nextFile + ',0');
+    }
+    if (s.podcastPlayback.job.done) return res.send('go_to_folder=/2');
+    console.error(id, 'podcast segment not ready after wait', currentSegment + 1);
+    return res.send('go_to_folder=/2');
+  }
+
+  // Yemot itself handles pause (5) and speed (7/9/0). Seek keys are routed here
+  // so 5-minute jumps can cross the short WAV chunk boundaries.
+  if (['1', '3', '4', '6'].includes(key)) {
+    const segmentIndex = currentSegment;
+    const playStopMs = Number(q.PlayStop);
+    if (!Number.isInteger(segmentIndex) || !Number.isFinite(playStopMs) || playStopMs < 0) return res.send('noop=invalid playback position');
+    const target = podcastSeekTarget(segmentIndex, playStopMs, key, s.podcastPlayback.segmentSec);
+    if (!target) return res.send('noop=invalid seek key');
+    const filename = await podcastPartAt(s.podcastPlayback, target.segmentIndex);
+    if (!filename) return res.send('noop=target segment is not ready');
+    return res.send('go_to_folder_and_play=' + s.podcastPlayback.dir + ',' + filename + ',' + target.offsetMs);
+  }
+
+  if (key !== '2' && key !== '8') return res.send('noop=unsupported key');
+  const delta = key === '8' ? 1 : -1;
+  const nextIndex = Number(s.currentFoundIndex) + delta;
+  if (!Array.isArray(s.found) || nextIndex < 0 || nextIndex >= s.found.length) return res.send('noop=no adjacent episode');
+  try {
+    const item = s.found[nextIndex];
+    const target = await preparePodcastPlayer(item, s);
+    s.currentFoundIndex = nextIndex;
+    s.lastPodcast = { title: String(item.title || '').slice(0, 120), url: item.url, src: 'podcast' };
+    savePodcastBookmark(s, s.lastPodcast).catch(() => {});
+    s.pendingPodcastPlayer = target;
+    s.mode = 'player';
+    return res.send('go_to_folder_and_play=' + target.dir + ',' + target.file + ',' + target.offsetMs);
+  } catch (e) {
+    console.error(id, 'podcast next/previous failed:', String(e.message).slice(0, 160));
+    return res.send('noop=episode unavailable');
   }
 });
 
@@ -1953,6 +2199,11 @@ app.get('/selftest', async (req, res) => {
   assert.strictEqual(type('7755552224'), 'שלום');
   assert.strictEqual(type('33300'), '');
   assert.strictEqual(decodeXml('&#8217; &#x5D0; &amp;'), "’ א &");
+  assert.deepStrictEqual(podcastSeekTarget(0, 59000, '3', 120), { segmentIndex: 0, offsetMs: 69000 });
+  assert.deepStrictEqual(podcastSeekTarget(3, 10000, '4', 120), { segmentIndex: 0, offsetMs: 70000 });
+  assert.deepStrictEqual(podcastSeekTarget(0, 2000, '1', 120), { segmentIndex: 0, offsetMs: 0 });
+  assert.deepStrictEqual(podcastSeekTarget(1, 90000, '6', 120), { segmentIndex: 3, offsetMs: 30000 });
+  assert.strictEqual(podcastSeekTarget(0, 1000, '5', 120), null);
 })();
 
 app.use((err, req, res, next) => {
@@ -1962,4 +2213,9 @@ app.use((err, req, res, next) => {
 process.on('unhandledRejection', e => console.error('unhandledRejection', e && e.message));
 process.on('uncaughtException', e => console.error('uncaughtException', e && e.message));
 
-app.listen(process.env.PORT || 3000, () => console.log('kav-ai up'));
+app.listen(process.env.PORT || 3000, () => {
+  console.log('kav-ai up');
+  if (TOKEN) {
+    setTimeout(() => ensurePodcastRootExtension().catch(e => console.error('podcast extension 2 setup failed:', String(e.message).slice(0, 160))), 5000).unref();
+  }
+});

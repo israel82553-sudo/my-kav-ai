@@ -592,40 +592,95 @@ async function readTextLimited(response, maxBytes = 1572864) {
   return out;
 }
 
+async function applePodcastSearch(query, country, entity, limit, deadline) {
+  const u = new URL('https://itunes.apple.com/search');
+  u.searchParams.set('media', 'podcast');
+  u.searchParams.set('entity', entity);
+  u.searchParams.set('country', country);
+  u.searchParams.set('limit', String(limit));
+  u.searchParams.set('term', query);
+  const r = await http(u.toString(), {}, 10000, deadline);
+  if (!r.ok) return [];
+  const j = await r.json().catch(() => ({}));
+  return Array.isArray(j.results) ? j.results : [];
+}
+
+async function appleShowEpisodes(show, deadline) {
+  const id = Number(show && show.collectionId);
+  if (!Number.isSafeInteger(id) || id <= 0) return [];
+  const u = new URL('https://itunes.apple.com/lookup');
+  u.searchParams.set('id', String(id));
+  u.searchParams.set('media', 'podcast');
+  u.searchParams.set('entity', 'podcastEpisode');
+  u.searchParams.set('limit', '8');
+  const r = await http(u.toString(), {}, 10000, deadline);
+  if (!r.ok) return [];
+  const j = await r.json().catch(() => ({}));
+  return (Array.isArray(j.results) ? j.results : [])
+    .filter(x => x && x.episodeUrl && /^https?:\\/\\//i.test(String(x.episodeUrl)))
+    .map(x => ({
+      title: (String(show.collectionName || show.trackName || '') + ' - ' + String(x.trackName || 'פרק')).replace(/\\s+/g, ' ').trim().slice(0, 120),
+      url: String(x.episodeUrl).trim(),
+      src: 'podcast'
+    }));
+}
+
 async function podcastSearch(query, deadline) {
   query = String(query || '').trim();
   if (!query) return [];
-  const countries = ['IL', 'US'];
-  let feeds = [];
-  for (const country of countries) {
-    const u = new URL('https://itunes.apple.com/search');
-    u.searchParams.set('media', 'podcast');
-    u.searchParams.set('entity', 'podcast');
-    u.searchParams.set('country', country);
-    u.searchParams.set('limit', '4');
-    u.searchParams.set('term', query);
-    const r = await http(u.toString(), {}, 10000, deadline);
-    if (!r.ok) continue;
-    const j = await r.json().catch(() => ({}));
-    feeds = (j.results || []).filter(x => x && x.feedUrl);
-    if (feeds.length) break;
-  }
-  if (!feeds.length) return [];
 
-  const episodes = [];
+  const directEpisodes = [];
+  let feeds = [];
+  for (const country of ['IL', 'US']) {
+    try {
+      const [episodeResults, showResults] = await Promise.all([
+        applePodcastSearch(query, country, 'podcastEpisode', 10, deadline),
+        applePodcastSearch(query, country, 'podcast', 4, deadline)
+      ]);
+      directEpisodes.push(...episodeResults
+        .filter(x => x && x.episodeUrl && /^https?:\\/\\//i.test(String(x.episodeUrl)))
+        .map(x => ({
+          title: (String(x.collectionName || x.artistName || '') + (x.collectionName || x.artistName ? ' - ' : '') + String(x.trackName || 'פרק')).replace(/\\s+/g, ' ').trim().slice(0, 120),
+          url: String(x.episodeUrl).trim(),
+          src: 'podcast'
+        })));
+      feeds = showResults.filter(x => x && x.feedUrl && x.collectionId);
+      if (directEpisodes.length >= 6 || feeds.length) break;
+    } catch (e) {
+      if (isBudget(e)) throw e;
+      console.error('Apple Podcasts search failed:', String(e.message).slice(0, 100));
+    }
+  }
+
+  const episodes = [...directEpisodes];
   await Promise.all(feeds.slice(0, 3).map(async f => {
+    try {
+      const fromLookup = await appleShowEpisodes(f, deadline);
+      episodes.push(...fromLookup);
+    } catch (e) {
+      if (isBudget(e)) throw e;
+      console.error('Apple episode lookup failed:', String(e.message).slice(0, 80));
+    }
     try {
       const r = await safeFetch(f.feedUrl, { headers: { 'User-Agent': 'Mozilla/5.0 PodcastPhoneBot/1.0' } }, 10000, deadline, 3);
       if (!r.ok) return;
       const xml = await readTextLimited(r, 1572864);
       const showName = decodeXml(String(f.collectionName || f.trackName || '')).trim();
-      const parsed = parseRssEpisodes(xml, showName, feeds.length === 1 ? 6 : 2);
-      episodes.push(...parsed);
+      episodes.push(...parseRssEpisodes(xml, showName, 6));
     } catch (e) {
+      if (isBudget(e)) throw e;
       console.error('rss fetch failed:', String(e.message).slice(0, 80));
     }
   }));
-  return episodes.slice(0, 6);
+
+  const seen = new Set();
+  return episodes.filter(x => {
+    if (!x || !x.url || !x.title) return false;
+    const key = x.url;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  }).slice(0, 6);
 }
 
 async function groqText(system, user, deadline, ms) {
@@ -642,7 +697,7 @@ async function groqText(system, user, deadline, ms) {
           tools: [{ type: 'browser_search' }],
           tool_choice: 'auto',
           reasoning_effort: 'low',
-          max_completion_tokens: 1500,
+          max_completion_tokens: 600,
           stream: false
         })
       }, ms || 30000, deadline);

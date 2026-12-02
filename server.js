@@ -617,9 +617,9 @@ async function appleShowEpisodes(show, deadline) {
   if (!r.ok) return [];
   const j = await r.json().catch(() => ({}));
   return (Array.isArray(j.results) ? j.results : [])
-    .filter(x => x && x.episodeUrl && /^https?:\\/\\//i.test(String(x.episodeUrl)))
+    .filter(x => x && x.episodeUrl && /^https?:\/\//i.test(String(x.episodeUrl)))
     .map(x => ({
-      title: (String(show.collectionName || show.trackName || '') + ' - ' + String(x.trackName || 'פרק')).replace(/\\s+/g, ' ').trim().slice(0, 120),
+      title: (String(show.collectionName || show.trackName || '') + ' - ' + String(x.trackName || 'פרק')).replace(/\s+/g, ' ').trim().slice(0, 120),
       url: String(x.episodeUrl).trim(),
       src: 'podcast'
     }));
@@ -638,9 +638,9 @@ async function podcastSearch(query, deadline) {
         applePodcastSearch(query, country, 'podcast', 4, deadline)
       ]);
       directEpisodes.push(...episodeResults
-        .filter(x => x && x.episodeUrl && /^https?:\\/\\//i.test(String(x.episodeUrl)))
+        .filter(x => x && x.episodeUrl && /^https?:\/\//i.test(String(x.episodeUrl)))
         .map(x => ({
-          title: (String(x.collectionName || x.artistName || '') + (x.collectionName || x.artistName ? ' - ' : '') + String(x.trackName || 'פרק')).replace(/\\s+/g, ' ').trim().slice(0, 120),
+          title: (String(x.collectionName || x.artistName || '') + (x.collectionName || x.artistName ? ' - ' : '') + String(x.trackName || 'פרק')).replace(/\s+/g, ' ').trim().slice(0, 120),
           url: String(x.episodeUrl).trim(),
           src: 'podcast'
         })));

@@ -26,7 +26,49 @@ const LIVE = /מזג האו?ויר|תחזית (?:מזג|למחר|להיום)|ש�
 const EXPLICIT = /(?:תחפש|חפש|תבדוק|בדוק|תמצא|מצא|עיין|תגלוש|באתר|מאתר).{0,35}(?:באינטרנט|ברשת|בגוגל|באתר|מאתר)|(?:באתר|מאתר)\s+|\b(?:search|look up|check) (?:the web|online|on the site)\b/i;
 const MEDIA_REQUEST = /פודקאסט|הסכת|שירים|שיר(?: |$)|קובץ (?:שמע|וידאו)|\bpodcast\b/i;
 const SPORT_SECTION = 'https://www.sport5.co.il/4439-he/Sport5.aspx';
-const ISRAELI_FOOTBALL = /כדורגל ה?ישראלי/;
+const ISRAELI_FOOTBALL = /כדורגל (?:ה?ישראלי|בישראל|בארץ)/;
+const LOCAL_FOOTBALL_SECTION = /^(?:כדורגל ה?ישראלי|ליגת העל בכדורגל|גביע הטוטו|ליגות נמוכות בכדורגל|נבחרת ישראל בכדורגל)$/;
+const SPORT5_FOOTBALL_SECTION = /^(?:ליגת העל|ליגה לאומית|גביע המדינה|נבחרת ישראל|ליגות נמוכות)$/;
+const FOOTBALL = /כדורגל|חלוץ|חלוצה|בלם|שוער|כבש|שערים|פנדל|נבדל|גול(?:ים)?|ליגת האלופות|ליגה אירופית|מוקדמות המונדיאל|פרמייר ?ליג/;
+const LOCAL_FOOTBALL = /כדורגל (?:ה?ישראלי|בישראל)|גביע הטוטו|ליגת העל בכדורגל|ליגת (?:העל|הלאומית) הישראלית|נבחרת ישראל|(?:מכבי|הפועל) (?:תא|תל אביב|חיפה|באר שבע|ירושלים|נתניה|פתח תקווה|פת)|ביתר ירושלים|בני סכנין|בני יהודה|מ[ .]?ס[ .]? אשדוד/;
+const FOREIGN_FOOTBALL = /כדורגל עולמי|ליגה (?:אנגלית|ספרדית|איטלקית|גרמנית|צרפתית)|פרמייר ?ליג|לה ליגה|סרייה א|בונדסליגה|ריאל מדריד|ברצלונה|ליברפול|צלסי|מנצסטר|באיירן|פריז סן זרמן/;
+const SUMMARY_INVITATION = /^(?:צפו|כנסו|היכנסו|בקרו|קראו (?:עוד|את הכתבה)|לחצו|הקליקו|למידע נוסף|ל?פרטים נוספים|לתוצאות עדכניות|לכתבה המלאה|לקריאת הכתבה)(?:\s|[.!?:,]|$)/;
+const SUMMARY_PROMO = /(?:הכתבה|הסיפור|המידע|הסיקור|העדכון|התקציר) המלא(?:ה)? (?:כאן|מחכ[הא]|בפנים|באתר)|(?:כל|לכל) (?:ה)?(?:מידע|פרטים|עדכונים)(?:\s+(?:המלאים|הנוספים|החמים|הכי חמים))?\s*(?:כאן|בפנים|באתר|בכתבה|בקישור|מחכים|לחצו|$)|כל מה ש(?:צריך|רציתם) לדעת|תוכן (?:ממומן|שיווקי)|אל תפספסו|מחכ[הא](?:ים|ות)? לכם|לקריאה נוספת|הירשמו|עקבו אחרינו|אין תקציר זמין/;
+const NEWS_SCOPE_END = /\s+(?:(?:ש|ה)?(?:עלו|פורסמו|התפרסמו)|(?:מ|ל)?היום|(?:מ|ל)?אתמול|שלשום|השבוע|החודש|בתאריך|מתאריך|בתקופה|בין|באתר|מ(?:ה)?אתר|אתר|(?:מ|ב|של )ערוץ הספורט|ש?(?:עכשיו|כרגע)|עדכני(?:ם|ות)?|האחרונ(?:ים|ות|ה)|מהזמן האחרון|הכי אחרונ(?:ים|ות))(?=\s|[.,!?]|$)/;
+
+function words(text) {
+  return text.toLowerCase().replace(/["'׳״’]/g, '').match(/[\p{L}\p{N}]+/gu) || [];
+}
+
+function requestedTopic(question, israeliFootball) {
+  const explicit = /(?:^|\s)(?:על|לגבי|בנושא)\s+(.+)/.exec(question);
+  const afterNews = /(?:חדשות|כותרות|ידיעות|מבזקים|עדכונים)\s+(.+)/.exec(question);
+  let subject = explicit?.[1] || afterNews?.[1] || '';
+  if (israeliFootball) subject = subject.replace(ISRAELI_FOOTBALL, '');
+  return words((' ' + subject).split(NEWS_SCOPE_END, 1)[0])
+    .filter(word => !/^(?:את|של|מ|ה|או|גם|זה|בו|ולמה|עדכונים|הראשיות|האתר)$/.test(word));
+}
+
+function matchesTopic(info, domain, sections, title, summary) {
+  const tokens = words(title + ' ' + summary);
+  if (info.israeliFootball) {
+    const text = tokens.join(' ');
+    const explicitSection = sections.some(category => LOCAL_FOOTBALL_SECTION.test(category));
+    const footballSection = explicitSection
+      || domain === 'sport5.co.il' && sections.some(category => SPORT5_FOOTBALL_SECTION.test(category));
+    const localEvidence = LOCAL_FOOTBALL.test(text);
+    const footballEvidence = FOOTBALL.test(text);
+    if (/כדורסל|יורוליג|יורובאסקט|\bnba\b/.test(text) && !footballEvidence) return false;
+    // A generic league label cannot establish an Israeli connection on its own.
+    if (!localEvidence && (!explicitSection || FOREIGN_FOOTBALL.test(text))) return false;
+    if (!(footballSection || footballEvidence)) return false;
+  }
+  const terms = info.topic || [];
+  if (!terms.length) return true;
+  const vocabulary = new Set(tokens);
+  return terms.every(term => ['', 'ה', 'ב', 'ל', 'מ', 'ו', 'ש', 'וה', 'מה'].some(prefix => vocabulary.has(prefix + term))
+    || /^(?:ה|ו|ב|ל|מ|ש).{3,}$/.test(term) && vocabulary.has(term.slice(1)));
+}
 
 function israelDate(date = new Date()) {
   const parts = Object.fromEntries(TZ.formatToParts(date).map(p => [p.type, p.value]));
@@ -101,11 +143,13 @@ function webRequest(text, { query = '', site = '', previous, now = new Date() } 
   const unknownSite = !host && (Boolean(site) || Boolean(named));
   const checkPublication = news || /פורסמ|התפרסמ|עלו לאתר|עלו היום/.test(topic);
   const window = checkPublication ? publicationWindow(topic, today) : undefined;
-  const broadSport = host === 'sport5.co.il' && news && ISRAELI_FOOTBALL.test(topic)
+  const israeliFootball = news && ISRAELI_FOOTBALL.test(topic);
+  const subject = news ? requestedTopic(topic, israeliFootball) : [];
+  const broadSport = host === 'sport5.co.il' && israeliFootball && !subject.length
     && !/הפועל|מכבי|בית.?ר|סכנין|נבחרת|ליגת העל|ליגה לאומית|(?:חדשות|ידיעות)\s+על |(?:מה|מי|למה|איך)\s+(?:היה|ניצח|קרה|אמר)/.test(topic);
   return {
     question: text, query: [text, query !== text ? query : ''].filter(Boolean).join('\n').slice(0, 900),
-    host, unknownSite, news, window, today, broadSport
+    host, unknownSite, news, window, today, broadSport, israeliFootball, topic: subject
   };
 }
 
@@ -187,7 +231,8 @@ function articleMetadata(html) {
   return {
     date: dates.length === 1 ? dates[0] : '',
     title: article?.headline || meta.get('og:title') || /<title\b[^>]*>([^<]*)<\/title>/i.exec(head)?.[1],
-    description: meta.get('og:description') || article?.description || meta.get('description'),
+    descriptions: [meta.get('og:description'), article?.description, meta.get('description')],
+    body: article?.articleBody,
     section: article?.articleSection || meta.get('article:section'),
     canonical: meta.get('og:url')
   };
@@ -259,6 +304,34 @@ function createWebSearch({ keys, baseUrl, model, decode, isPrivateIp, request = 
     .replace(/https?:\/\/\S+|[[\]{}*_#\x00-\x1f]/g, ' ').replace(/\s+/g, ' ').trim();
   const sourceName = hostname => SOURCES.find(([domain]) => hostname === domain || hostname.endsWith('.' + domain))?.[1] || '';
 
+  function newsSummary(title, descriptions, body, html) {
+    const headline = words(title).join(' ');
+    const informational = value => {
+      const text = clean(value).replace(/^(?:צפו|צפו עכשיו|וידאו|תקציר)\s*[.!?:,–-]+\s*/, '');
+      const sentences = text.split(/(?<=[.!?])\s+/);
+      return sentences.map(sentence => sentence.trim()).filter(sentence => {
+        const tokens = words(sentence);
+        return tokens.length >= 3
+          && tokens.join(' ') !== headline
+          && !SUMMARY_INVITATION.test(sentence)
+          && !SUMMARY_PROMO.test(sentence.replace(/[.!?]+$/, ''));
+      }).join(' ');
+    };
+    for (const description of descriptions) {
+      const summary = informational(description);
+      if (summary) return summary;
+    }
+    const lead = informational(typeof body === 'string' ? body.slice(0, 750) : '');
+    if (lead) return lead.split(/(?<=[.!?])\s+/, 2).join(' ');
+    const article = /<article\b[^>]*>([\s\S]*?)<\/article\s*>/i.exec(html)?.[1] || '';
+    const editorial = article.replace(/<(aside|nav|footer|script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, ' ');
+    for (const paragraph of editorial.matchAll(/<p\b[^>]*>([\s\S]*?)<\/p\s*>/gi)) {
+      const summary = informational(paragraph[1].slice(0, 600));
+      if (summary) return summary;
+    }
+    return '';
+  }
+
   async function groq(requestInfo, deadline) {
     if (!keys.length || retryAt > Date.now() || deadline <= Date.now()) return null;
     const { query, host, window, today, news, exclude } = requestInfo;
@@ -311,24 +384,26 @@ function createWebSearch({ keys, baseUrl, model, decode, isPrivateIp, request = 
       const domain = info.host || candidate.url.hostname.replace(/^www\./, '');
       const page = await readPage(candidate.url, domain, deadline);
       if (!page || !searchUrl(page.url.href, domain)) return null;
-      const { date, title, description, section, canonical } = articleMetadata(page.html);
+      const { date, title, descriptions, body, section, canonical } = articleMetadata(page.html);
       if (info.window && (!date || date > info.today || date < info.window[0] || date > info.window[1])) return null;
-      if (info.host === 'sport5.co.il' && ISRAELI_FOOTBALL.test(info.question) && section
-          && !/כדורגל ישראלי|ליגת העל|ליגה לאומית|גביע המדינה|גביע הטוטו|נבחרת ישראל|ליגות נמוכות/.test(section)) return null;
-      const name = clean(title);
-      let summary = clean(description);
-      if (!info.news) {
+      const name = clean(title).replace(/\s+[-|–]\s+ערוץ הספורט$/, '');
+      if (!name) return null;
+      let summary;
+      if (info.news) {
+        summary = newsSummary(name, descriptions, body, page.html);
+        if (!summary || !matchesTopic(info, domain, [section].flat().map(clean), name, summary)) return null;
+      } else {
         const quote = clean(candidate.evidence);
         const pageText = clean(page.html.replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, ' '));
         // A non-news answer from Groq must be tied to an extract that is actually present.
-        if (quote.length < 20 || (!pageText.includes(quote) && !summary.includes(quote))) return null;
+        if (quote.length < 20 || (!pageText.includes(quote) && !descriptions.some(value => clean(value).includes(quote)))) return null;
         const paraphrase = clean(candidate.summary);
         const numbers = paraphrase.match(/\d+(?:[.,]\d+)*/g) || [];
         summary = /\p{Script=Hebrew}/u.test(quote) ? quote : numbers.every(n => quote.includes(n)) ? paraphrase : '';
       }
-      if (!name || !summary || summary === name || /^(?:כנסו|היכנסו|בקרו|לפרטים נוספים|לתוצאות עדכניות)(?:\s|$)/u.test(summary)) return null;
+      if (!summary || summary === name || /^(?:כנסו|היכנסו|בקרו|לפרטים נוספים|לתוצאות עדכניות)(?:\s|$)/u.test(summary)) return null;
       const url = searchUrl(decode(canonical), domain)?.href || page.url.href;
-      return { url, date, title: name.replace(/\s+[-|–]\s+ערוץ הספורט$/, ''), summary, source: sourceName(page.url.hostname) };
+      return { url, date, title: name, summary, source: sourceName(page.url.hostname) };
     } catch { return null; }
   }
 

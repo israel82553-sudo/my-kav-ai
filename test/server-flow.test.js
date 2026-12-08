@@ -7,12 +7,14 @@ const express = require('express');
 const source = readFileSync(require.resolve('../server'), 'utf8');
 const { createWebSearch, ...routing } = require('../web-search');
 const question = 'תקריא את חדשות הכדורגל הישראלי שעלו היום באתר ערוץ הספורט';
-const now = Date.UTC(2026, 11, 8, 10);
+const fixtureDate = new Date('2026-12-08T10:00:00Z');
+const now = Date.now();
 const header = 'השוער חזר לאימונים';
 const details = 'אחרי שלושה שבועות של שיקום השוער השתתף באימון הקבוצתי.';
 const url = 'https://www.sport5.co.il/articles.aspx?FolderID=64&docID=104';
 const summary = '<head><meta property="article:published_time" content="2026-12-08T07:00:00+02:00">'
-  + '<meta property="og:title" content="' + header + '"><meta property="og:description" content="' + details + '"></head>';
+  + '<meta property="og:title" content="' + header + '"><meta property="og:description" content="' + details + '">'
+  + '<meta property="article:section" content="כדורגל ישראלי"></head>';
 const gem = (...parts) => ({ candidates: [{ content: { role: 'model', parts } }] });
 const say = text => gem({ text });
 const recording = Buffer.alloc(128);
@@ -47,8 +49,8 @@ function phone({ replies = [], keys = 'test-key', withTts = false } = {}) {
       if (name === 'express') return expressForTest;
       if (name === './web-search') {
         return {
-          ...routing, israelDate: () => routing.israelDate(new Date(now)),
-          webRequest: (text, options) => routing.webRequest(text, { now: new Date(now), ...options }),
+          ...routing, israelDate: () => routing.israelDate(fixtureDate),
+          webRequest: (text, options) => routing.webRequest(text, { now: fixtureDate, ...options }),
           createWebSearch: config => createWebSearch({
             ...config,
             request: async (_, options) => {

@@ -19,7 +19,7 @@ const article = (title, description, published = date, extra = {}) => '<head>'
   }) + '</script></head><body><p>' + description + '</p></body>';
 const lookup = (question, options) => webRequest(question, { now, ...options });
 
-function harness({ replies = [], pages = {}, keys = ['first-test-key', 'second-test-key'] } = {}) {
+function harness({ replies = [], pages = {}, keys = ['first-test-key', 'second-test-key'], beforeRead } = {}) {
   const groq = [];
   const reads = [];
   const search = createWebSearch({
@@ -35,6 +35,7 @@ function harness({ replies = [], pages = {}, keys = ['first-test-key', 'second-t
     readPage: async (url, domain, deadline) => {
       assert.ok(deadline >= Date.now());
       reads.push(url.href);
+      if (beforeRead) await beforeRead();
       const page = pages[url.href];
       if (typeof page === 'string') return { url, html: page };
       return page || null;
@@ -51,6 +52,7 @@ test('routes current, named-site and live lookups with the caller’s original s
   assert.deepEqual(request.window, [date, date]);
   assert.equal(request.query, sportRequest);
   assert.equal(request.broadSport, true);
+  assert.deepEqual(lookup('חדשות הכדורגל הישראלי מערוץ הספורט מהיום').topic, []);
   assert.equal(lookup('מה מזג האוויר בחיפה').news, false);
   assert.equal(lookup('כמה נגמר המשחק של הפועל חיפה').news, false);
   assert.equal(lookup('תקריא לי כותרות באתר publisher.example').host, 'publisher.example');
@@ -82,7 +84,7 @@ test('reads distinct summaries from verified original sources, with no additiona
     replies: [completion([{ url: fresh[0] + '?utm_source=ignored', summary: 'סיכום מומצא' }], [{
       search_results: { results: fresh.map(url => ({ url })) }
     }])],
-    pages: Object.fromEntries(fresh.map((url, i) => [url, article('כותרת ' + i, 'תקציר המערכת לידיעה ' + i, '2026-12-07T22:15:00Z', { articleSection: 'ליגת העל' })]))
+    pages: Object.fromEntries(fresh.map((url, i) => [url, article('כותרת ' + i, 'תקציר המערכת לידיעה ' + i, '2026-12-07T22:15:00Z', { articleSection: 'כדורגל ישראלי' })]))
   });
   const result = await h.run();
   assert.equal(result.results.length, 3);
@@ -110,7 +112,7 @@ test('rejects stale updates, missing or conflicting dates, other hosts and cross
       [undated]: article('לא מתוארך', 'אין כאן תאריך פרסום', null),
       [redirect]: { url: new URL('https://another.example/story'), html: article('אתר אחר', 'כותרת מאתר אחר') },
       [conflict]: '<meta property="article:published_time" content="2026-12-07">' + article('שני תאריכים', 'יש סתירה'),
-      [good]: article('כותרת מאומתת', 'תיאור הידיעה מהמקור')
+      [good]: article('כותרת מאומתת', 'צוות העירייה פתח שלושה מרכזי סיוע נוספים')
     }
   });
   const result = await h.run(ynetRequest);
@@ -127,7 +129,7 @@ test('a publisher’s Open Graph revision timestamp does not replace its JSON-LD
   const h = harness({
     replies: [completion([{ url: link }]), completion([{ url: link }])],
     pages: { [link]: '<meta property="article:published_time" content="' + revision + '">'
-      + article('כתבה שעודכנה', 'התקציר מופיע באתר', '2026-12-07T23:30:49+02:00', { dateModified: revision }) }
+      + article('כתבה שעודכנה', 'העירייה פתחה גישה מחודשת לתחנת הרכבת', '2026-12-07T23:30:49+02:00', { dateModified: revision }) }
   });
   assert.equal((await h.run(sportRequest)).results.length, 0);
   const original = await h.run('חדשות מאתמול באתר ערוץ הספורט');
@@ -144,7 +146,7 @@ test('uses public Sport 5 section when no provider results are available, and pr
     pages: {
       [section]: '<a href="/articles.aspx?FolderID=64&amp;docID=11">אחת</a><a href="' + fresh + '">שתיים</a>',
       [old]: article('ידיעה ישנה', 'תקציר אתמול', '2026-12-07'),
-      [fresh]: article('כותרת חדשה מהמדור', 'תקציר הכותרת מהאתר')
+      [fresh]: article('כותרת חדשה מהמדור', 'מכבי חיפה ניצחה אחרי שער של החלוץ')
     }
   });
   const result = await h.run();
@@ -164,6 +166,115 @@ test('uses corroborating text for general questions and refuses an unsupported G
   });
   assert.equal((await h.run('מה מזג האוויר בחיפה')).answer, evidence);
   assert.match((await h.run('מה מזג האוויר בחיפה')).answer, /לא מצאתי מידע שיכולתי לאמת/);
+});
+
+test('Israeli football requires topical evidence even when the publisher and date are right', async () => {
+  const links = ['unlabelled', 'mislabelled', 'local', 'international', 'local-section'].map(sport);
+  const h = harness({
+    replies: [completion(links.map(url => ({ url })))],
+    pages: {
+      [links[0]]: article('ליברפול ניצחה את צ׳לסי', 'החלוץ כבש שער שני במחצית השנייה'),
+      [links[1]]: article('ריאל מדריד זכתה בתואר', 'החלוץ כבש פעמיים בדקות האחרונות', date, { articleSection: 'כדורגל ישראלי' }),
+      [links[2]]: article('מכבי חיפה החתימה חלוץ', 'השחקן יצטרף לאימון הראשון ביום חמישי'),
+      [links[3]]: article('מכבי תל אביב ניצחה את אייאקס', 'החלוץ כבש בדקה התשעים בליגה האירופית', date, { articleSection: 'כדורגל עולמי' }),
+      [links[4]]: article('השוער חזר לאימונים', 'הוא השתתף באימון של הפועל באר שבע אחרי שלושה שבועות', date, { articleSection: 'ליגת העל' })
+    }
+  });
+  const result = await h.run();
+  assert.deepEqual(result.results.map(item => item.url), links.slice(2));
+  assert.doesNotMatch(result.answer, /ליברפול|ריאל מדריד/);
+  assert.equal(h.groq.length, 1);
+  assert.deepEqual(h.reads, links);
+});
+
+test('rejects other topics and respects a narrower subject asked alongside Israeli football', async () => {
+  const good = ynet('budget');
+  const unrelated = ynet('sport');
+  const properTeam = sport('haifa');
+  const otherTeam = sport('tel-aviv');
+  const h = harness({
+    replies: [completion([{ url: unrelated }, { url: good }]), completion([{ url: otherTeam }, { url: properTeam }])],
+    pages: {
+      [good]: article('דיון על תקציב המדינה', 'ועדת הכספים אישרה את הפרק הראשון של התקציב'),
+      [unrelated]: article('המשחק נדחה', 'שני המועדונים הודיעו על מועד חדש למשחק'),
+      [properTeam]: article('מכבי חיפה החתימה חלוץ', 'הוא ישתתף מחר באימון הבכורה שלו'),
+      [otherTeam]: article('מכבי תל אביב החתימה חלוץ', 'הוא ישתתף מחר באימון הבכורה שלו')
+    }
+  });
+  assert.deepEqual((await h.run('חדשות מהיום באתר ויינט על תקציב המדינה')).results.map(x => x.url), [good]);
+  assert.deepEqual((await h.run('חדשות הכדורגל הישראלי על מכבי חיפה מהיום באתר ערוץ הספורט')).results.map(x => x.url), [properTeam]);
+  assert.equal(h.groq.length, 2);
+  assert.equal(h.reads.length, 4);
+});
+
+test('skips referrals and repeated headlines and recovers factual summaries from the same article', async () => {
+  const [ad, editorial, body, headlineOnly, htmlLead] = ['ad', 'editorial', 'body', 'headline-only', 'html-lead'].map(ynet);
+  const story = 'משרד התחבורה אישר תוספת של שלושה קווי אוטובוס';
+  const h = harness({
+    replies: [completion([ad, editorial, body, headlineOnly, htmlLead].map(url => ({ url })))],
+    pages: {
+      [ad]: article('שינויים בלוח הזמנים', 'כל מה שרציתם לדעת מחכה לכם בכתבה המלאה'),
+      [editorial]: article('הרחבת שירות האוטובוסים', 'כל הפרטים באתר', date, {
+        description: 'צפו. ' + story + '. לפרטים נוספים היכנסו לאתר.'
+      }),
+      [body]: article('קו הרכבת יושבת בשישי', 'הכתבה המלאה מחכה לכם באתר', date, {
+        articleBody: 'עבודות תשתית במנהרה יחלו בשישי בבוקר. ההפעלה תחודש בראשון אחרי הבדיקות. ההמשך יתפרסם בנפרד.'
+      }),
+      [headlineOnly]: article('קו הרכבת ישוב לפעול ביום ראשון', 'קו הרכבת ישוב לפעול ביום ראשון!'),
+      [htmlLead]: article('השר הודיע על פתיחת תחנה', 'לקריאת הכתבה המלאה לחצו כאן')
+        + '<article><aside><p>הכי חם באתר מחכה לכם</p></aside>'
+        + '<p>התחנה תיפתח ביום שני ותשרת שני קווים חדשים.</p></article>'
+    }
+  });
+  const result = await h.run(ynetRequest);
+  assert.deepEqual(result.results.map(item => item.url), [editorial, body, htmlLead]);
+  assert.match(result.answer, new RegExp(story));
+  assert.match(result.answer, /ההפעלה תחודש בראשון|תשרת שני קווים חדשים/);
+  assert.doesNotMatch(result.answer, /בכתבה המלאה|היכנסו|לחצו|הכי חם|שינויים בלוח הזמנים|קו הרכבת ישוב לפעול/);
+  assert.equal(h.groq.length, 1);
+  assert.equal(h.reads.length, 5);
+});
+
+test('checks topic in the official section fallback and rejects affiliate teasers', async () => {
+  const section = sport('4439-he/Sport5.aspx');
+  const local = sport('articles.aspx?FolderID=64&docID=31');
+  const foreign = sport('articles.aspx?FolderID=64&docID=32');
+  const ad = sport('articles.aspx?FolderID=64&docID=33');
+  const h = harness({
+    keys: [], pages: {
+      [section]: [local, foreign, ad].map(url => '<a href="' + url + '">ידיעה</a>').join(''),
+      [local]: article('החלוץ של בני סכנין חזר לשחק', 'הוא כבש שער ראשון מאז הפציעה'),
+      [foreign]: article('באיירן ניצחה בגרמניה', 'החלוץ כבש שער ראשון מאז הפציעה'),
+      [ad]: article('מכבי נתניה מעדכנת את האוהדים', 'פרטים נוספים בכתבה המלאה מחכים לכם')
+    }
+  });
+  const result = await h.run();
+  assert.deepEqual(result.results.map(item => item.url), [local]);
+  assert.match(result.answer, /לא מצאתי מספיק ידיעות נוספות/);
+  assert.equal(h.groq.length, 0);
+});
+
+test('checks publisher pages in parallel without extra web calls for topical filtering or summary fallback', async () => {
+  const links = ['one', 'two', 'three'].map(ynet);
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const h = harness({
+    replies: [completion(links.map(url => ({ url })))],
+    pages: Object.fromEntries(links.map((url, i) => [url, article('החלטה מספר ' + i, 'כל הפרטים בכתבה המלאה', date, {
+      articleBody: 'ועדת הכספים אישרה סעיף נוסף בתקציב המדינה.'
+    })])),
+    beforeRead: () => gate
+  });
+  const result = h.run('חדשות מהיום באתר ויינט על תקציב המדינה');
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(h.groq.length, 1);
+    assert.deepEqual(h.reads, links);
+  } finally {
+    release();
+  }
+  assert.equal((await result).results.length, links.length);
+  assert.deepEqual(h.reads, links);
 });
 
 test('sizes the spoken round-up by preference and excludes already played articles on request', async () => {

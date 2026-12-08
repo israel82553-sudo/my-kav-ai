@@ -1,0 +1,157 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
+const vm = require('node:vm');
+const express = require('express');
+
+const source = readFileSync(require.resolve('../server'), 'utf8');
+const { createWebSearch, ...routing } = require('../web-search');
+const question = 'תקריא את חדשות הכדורגל הישראלי שעלו היום באתר ערוץ הספורט';
+const now = Date.UTC(2026, 11, 8, 10);
+const header = 'השוער חזר לאימונים';
+const details = 'אחרי שלושה שבועות של שיקום השוער השתתף באימון הקבוצתי.';
+const url = 'https://www.sport5.co.il/articles.aspx?FolderID=64&docID=104';
+const summary = '<head><meta property="article:published_time" content="2026-12-08T07:00:00+02:00">'
+  + '<meta property="og:title" content="' + header + '"><meta property="og:description" content="' + details + '"></head>';
+const gem = (...parts) => ({ candidates: [{ content: { role: 'model', parts } }] });
+const say = text => gem({ text });
+const recording = Buffer.alloc(128);
+recording.write('RIFF');
+
+function phone({ replies = [], keys = 'test-key', withTts = false } = {}) {
+  const calls = [];
+  class TestDate extends Date {
+    constructor(...args) { super(...(args.length ? args : [now])); }
+    static now() { return now; }
+  }
+  async function respond(url, options) {
+    const destination = new URL(url);
+    if (destination.hostname === 'itunes.apple.com') {
+      calls.push({ type: 'apple', path: destination.pathname });
+      return Response.json({ results: [] });
+    }
+    const type = destination.hostname === 'www.call2all.co.il' ? 'yemot' : 'gemini';
+    calls.push({ type, path: destination.pathname, body: typeof options.body === 'string' ? JSON.parse(options.body) : null });
+    assert.ok(replies.length, 'Unexpected network request: ' + destination.hostname);
+    const reply = replies.shift();
+    return Buffer.isBuffer(reply) ? new Response(reply) : Response.json(reply);
+  }
+  function expressForTest() {
+    const app = express();
+    app.listen = () => {};
+    return app;
+  }
+  Object.assign(expressForTest, express);
+  const context = vm.createContext({
+    require: name => {
+      if (name === 'express') return expressForTest;
+      if (name === './web-search') {
+        return {
+          ...routing, israelDate: () => routing.israelDate(new Date(now)),
+          webRequest: (text, options) => routing.webRequest(text, { now: new Date(now), ...options }),
+          createWebSearch: config => createWebSearch({
+            ...config,
+            request: async (_, options) => {
+              calls.push({ type: 'groq', body: JSON.parse(options.body) });
+              return Response.json({ choices: [{ message: { content: JSON.stringify({ items: [{ url }] }) } }] });
+            },
+            readPage: async url => url.search ? { url, html: summary } : null
+          })
+        };
+      }
+      return require(name);
+    },
+    process: { env: { GROQ_API_KEYS: keys, GEMINI_API_KEYS: 'test', GEMINI_TTS_KEYS: withTts ? 'test' : '', HISTORY_EXT: '9' }, on() {} },
+    Date: TestDate, Buffer, URL, TextDecoder, AbortSignal, FormData, Blob, fetch: respond, setTimeout, setInterval,
+    console: { log() {}, error() {} }
+  });
+  vm.runInContext(source + '\nglobalThis.phone = { app, doTurn, newSession, buildSys, turnStep, historyStep };', context, { filename: 'server.js' });
+  const api = context.phone;
+  return { ...api, calls, session: api.newSession('/1', api.buildSys('', ''), ''), now };
+}
+
+test('a current keypad question goes directly to search and speaks verified details', async () => {
+  const p = phone();
+  p.session.base = [{ role: 'model', parts: [{ text: 'היסטוריה ישנה' }] }];
+  const result = await p.doTurn(p.session, {}, 'test', p.now, question);
+  assert.match(result, new RegExp(header));
+  assert.match(result, /שלושה שבועות/);
+  assert.doesNotMatch(result, /https|היסטוריה ישנה/);
+  assert.deepEqual(p.calls.map(call => call.type), ['groq']);
+});
+
+test('a recorded current question triggers search even if Gemini drafts a website referral', async () => {
+  const p = phone({ replies: [recording, { responseStatus: 'OK' }, say('[[Q:' + question + ']] עיין באתר')] });
+  const result = await p.doTurn(p.session, {}, 'test', p.now);
+  assert.match(result, new RegExp(header));
+  assert.doesNotMatch(result, /עיין באתר|https/);
+  assert.equal(p.session.save.qt, question);
+  assert.deepEqual(p.calls.map(call => call.type), ['yemot', 'yemot', 'gemini', 'groq']);
+});
+
+test('use the full recorded question for a tool call and ignore redundant web calls', async () => {
+  const call = { functionCall: { name: 'web_search', args: { question, query: 'football headlines', site: 'ynet.co.il' } } };
+  const p = phone({ replies: [recording, { responseStatus: 'OK' }, gem(call, call)] });
+  const result = await p.doTurn(p.session, {}, 'test', p.now);
+  assert.match(result, new RegExp(header));
+  const searches = p.calls.filter(entry => entry.type === 'groq');
+  assert.equal(searches.length, 1);
+  assert.match(searches[0].body.messages[0].content, /exclusively sport5\.co\.il/);
+});
+
+test('an unavailable search or a voice response missing its transcript cannot substitute model guesses', async () => {
+  const unavailable = phone({ keys: '' });
+  const result = await unavailable.doTurn(unavailable.session, {}, 'test', unavailable.now, 'מה פורסם היום באתר ויינט?');
+  assert.match(result, /לא הצלחתי להשלים את החיפוש/);
+  assert.equal(unavailable.calls.length, 0);
+  const missing = phone({ replies: [recording, { responseStatus: 'OK' }, say('תשובה ללא תמלול')] });
+  const repeat = await missing.doTurn(missing.session, {}, 'test', missing.now);
+  assert.match(repeat, /לא הצלחתי לקלוט את השאלה/);
+  assert.doesNotMatch(repeat, /תשובה ללא תמלול/);
+});
+
+test('length controls persist, and ordinary answers keep their useful detail without another model call', async () => {
+  const answer = 'מילה '.repeat(100).trim();
+  const p = phone({ replies: [say(answer), say('יש לכך שלוש סיבות. הסיבה הראשונה היא שינוי העונות.')] });
+  const short = await p.doTurn(p.session, {}, 'test', p.now, 'תענה בקצרה מה גורם לעונות');
+  assert.equal(p.session.len, 'short');
+  assert.equal((short.match(/מילה/g) || []).length, 100);
+  assert.match(p.calls[0].body.systemInstruction.parts[0].text, /שבלעדיו התשובה תהיה חלקית או מטעה/);
+  await p.doTurn(p.session, {}, 'test', p.now, 'תחזור לתשובות מפורטות');
+  assert.equal(p.calls.length, 1);
+  assert.equal(p.session.len, 'long');
+  await p.doTurn(p.session, {}, 'test', p.now, 'איך זה עובד');
+  assert.match(p.calls[1].body.systemInstruction.parts[0].text, /קנה מידה גמיש/);
+});
+
+test('recording, voice and pace, upload, and keypad interruption work on a normal turn', async () => {
+  const p = phone({
+    withTts: true,
+    replies: [recording, { responseStatus: 'OK' }, say('[[Q:מהי פוטוסינתזה]][[VOICE:male]][[PACE:slow]] זה תהליך בצמחים.'),
+      gem({ inlineData: { data: recording.toString('base64') } }), { responseStatus: 'OK' }]
+  });
+  const answer = await p.doTurn(p.session, {}, 'test', p.now);
+  assert.match(answer, /^read=f-\/1\/r/);
+  assert.equal(p.session.vc, 'male');
+  assert.equal(p.session.pace, 'slow');
+  assert.equal(p.session.save.qt, 'מהי פוטוסינתזה');
+  assert.equal(p.calls[3].body.generationConfig.speechConfig.voiceConfig.voice, 'Charon');
+  const interrupted = await p.turnStep(p.session, { [p.session.p]: '2' }, 'test', p.now);
+  assert.match(interrupted, /,no,\*,1,/);
+  assert.match(p.session.h.at(-1).parts[0].text, /המשתמש עצר את ההקראה/);
+});
+
+test('podcast continuation still hands off to native playback and stored history can be played', async () => {
+  const p = phone();
+  const podcast = p.newSession('/2', p.buildSys('', ''), '', {
+    podcastFlow: true, mode: 'ans', p: 'answer', afterAnswer: 'podcast-player',
+    pendingPodcastPlayer: { dir: '/2/test', file: '001', offsetMs: 250 }
+  });
+  assert.equal(await p.turnStep(podcast, { answer: 'None' }, 'test', p.now), 'go_to_folder_and_play=/2/test,001,250');
+  const history = p.newSession('/9', p.buildSys('', ''), '', {
+    ph: '0000000', hm: 'menu', p: 'history', i: 0, list: [{ cid: 'local', turns: { 1: { q: true, a: true } } }]
+  });
+  const result = await p.historyStep(history, { history: '1' });
+  assert.match(result, /f-\/9\/p0000000clocalt1q/);
+  assert.match(result, /f-\/9\/p0000000clocalt1a/);
+});

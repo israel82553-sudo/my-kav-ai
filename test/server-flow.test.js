@@ -133,15 +133,22 @@ test('the server stores Telegram in Yemot and refuses to overwrite a feed after 
   assert.match(await reply.text(), /עדכון מתוך קובץ ימות/);
 });
 
-test('configured text routes use the server outbound safeguards', async t => {
+test('configured text routes reject local hosts and accept the key only in the POST form', async t => {
   const source = { id: 'private', format: 'json', url: 'https://feed.internal/updates',
     items: '$', fields: { id: 'id', text: 'text', date: 'date' } };
   const p = phone({ env: { TEXT_SOURCES_CONFIG: JSON.stringify([source]), TEXT_SOURCES_IVR_KEY: 'text-secret' } });
   const server = require('node:http').createServer(p.app);
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => server.close());
-  const response = await fetch('http://127.0.0.1:' + server.address().port + '/content/text/private?k=text-secret&ApiCallId=qa');
-  assert.match(await response.text(), /לא ניתן לקרוא/);
+  const url = 'http://127.0.0.1:' + server.address().port + '/content/text/private';
+  const response = await fetch(url, {
+    method: 'POST', body: new URLSearchParams({ TextSourceKey: 'text-secret', ApiCallId: 'qa' })
+  });
+  assert.match(await response.text(), /אינו מוגדר/);
+  const wrong = await fetch(url + '?TextSourceKey=text-secret', {
+    method: 'POST', body: new URLSearchParams({ ApiCallId: 'qa' })
+  });
+  assert.equal(wrong.status, 403);
   assert.equal(p.calls.length, 0);
 });
 

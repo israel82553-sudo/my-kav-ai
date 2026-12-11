@@ -13,7 +13,6 @@ const execFileP = require('util').promisify(require('child_process').execFile);
 // ffmpeg comes from the ffmpeg-static package (no system install needed); without it only mp3/wav files can be played
 const FFMPEG = process.env.FFMPEG_PATH || (() => { try { return require('ffmpeg-static'); } catch (e) { return null; } })();
 const app = express();
-app.use(express.urlencoded({ extended: true }));
 
 // two separate key pools: GEMINI_API_KEYS for transcription (audio understanding), GEMINI_TTS_KEYS for read-aloud
 const keyList = v => String(v || '').split(',').map(s => s.trim()).filter(Boolean);
@@ -48,6 +47,14 @@ const safeEq = (a, b) => {
   const x = Buffer.from(String(a)), y = Buffer.from(String(b));
   return x.length === y.length && crypto.timingSafeEqual(x, y);
 };
+
+installTextSources(app, {
+  config: process.env.TEXT_SOURCES_CONFIG,
+  ivrKey: process.env.TEXT_SOURCES_IVR_KEY,
+  safeEq,
+  parseForm: express.urlencoded({ extended: false, limit: '16kb' })
+});
+app.use(express.urlencoded({ extended: true }));
 
 // 1. Secret check for /yemot, /history, /selftest
 function checkApiSecret(req) {
@@ -2026,13 +2033,6 @@ installResumeRoute(app, {
   authorized: req => Boolean(TOKEN && RESUME_API_KEY && safeEq(req.query.rk || '', RESUME_API_KEY)),
   phoneOf, idOf, newSession, tapAny, sp, loadReport: resumeReport,
   episodeInfo: loadEpisodeInfo, podcastSegments, excludedFolders: [HD, SD].filter(Boolean)
-});
-
-installTextSources(app, {
-  config: process.env.TEXT_SOURCES_CONFIG,
-  ivrKey: process.env.TEXT_SOURCES_IVR_KEY,
-  safeEq,
-  fetchSource: safeFetch
 });
 
 const sportsDir = String(process.env.SPORTS_STORAGE_EXT || '').replace(/^\/+|\/+$/g, '');

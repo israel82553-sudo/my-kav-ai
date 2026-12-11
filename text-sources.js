@@ -1,12 +1,10 @@
 const { randomBytes } = require('node:crypto');
-const { isIP } = require('node:net');
 const { load } = require('cheerio');
+const { fetchTextDocument, publicTextUrl } = require('./text-source-http');
 const { announcement, read, safeText, say } = require('./yemot-tts');
 
-const MAX_BYTES = 512 * 1024;
 const MAX_ROWS = 1000;
 const MAX_CALLS = 100;
-const FETCH_MS = 7000;
 const CALL_MS = 15 * 60_000;
 const CALLBACK = /^T[0-9a-f]{16}$/;
 const FIELDS = ['id', 'text', 'date', 'title', 'author'];
@@ -45,11 +43,7 @@ function parseSources(raw) {
           typeof source.items !== 'string' || !source.items.trim() || source.items.length > 200) {
         throw new Error('Expected format, URL and item selector');
       }
-      const url = new URL(source.url);
-      if (url.protocol !== 'https:' || url.username || url.password || url.port ||
-          !url.hostname.includes('.') || isIP(url.hostname.replace(/^\[|\]$/g, ''))) {
-        throw new Error('Expected an HTTPS hostname without credentials or a custom port');
-      }
+      const url = publicTextUrl(source.url);
       const fields = {};
       for (const name of FIELDS) {
         const rule = source.fields?.[name];
@@ -135,35 +129,12 @@ function extractUpdates(document, source) {
   return [...byId.values()].sort((a, b) => direction * (a.published - b.published)).slice(0, source.limit);
 }
 
-async function readSource(source, fetchSource) {
+async function readSource(source, fetchDocument) {
   const accept = source.format === 'json' ? 'application/json' : 'text/html, application/xhtml+xml';
-  const response = await fetchSource(source.url, { headers: { accept } }, FETCH_MS, Date.now() + FETCH_MS, 0);
-  if (!response.ok || !response.body) {
-    await response.body?.cancel().catch(() => {});
-    throw new Error('Text source unavailable');
-  }
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder('utf-8', { fatal: true });
-  let document = '';
-  let bytes = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      bytes += value.byteLength;
-      if (bytes > MAX_BYTES) throw new Error('Text source response too large');
-      document += decoder.decode(value, { stream: true });
-    }
-    return extractUpdates(document + decoder.decode(), source);
-  } catch (error) {
-    await reader.cancel().catch(() => {});
-    throw error;
-  } finally {
-    reader.releaseLock();
-  }
+  return extractUpdates(await fetchDocument(source.url, accept), source);
 }
 
-function installTextSources(app, { config, ivrKey, safeEq, fetchSource }) {
+function installTextSources(app, { config, ivrKey, safeEq, parseForm, fetchDocument = fetchTextDocument }) {
   const calls = new Map();
   let sources;
   try {
@@ -187,14 +158,14 @@ function installTextSources(app, { config, ivrKey, safeEq, fetchSource }) {
     return state.reply;
   }
 
-  app.all('/content/text/:source', async (req, res) => {
+  app.post('/content/text/:source', parseForm, async (req, res) => {
     res.type('text/plain').set('Cache-Control', 'no-store');
-    if (!ivrKey || typeof req.query.k !== 'string' || !safeEq(req.query.k, ivrKey)) {
+    const { TextSourceKey, ...q } = req.body || {};
+    if (!ivrKey || typeof TextSourceKey !== 'string' || !safeEq(TextSourceKey, ivrKey)) {
       return res.status(403).send('noop=unauthorized');
     }
     const source = sources.get(req.params.source);
     if (!source) return res.send(say('מקור העדכונים אינו מוגדר'));
-    const q = { ...req.query, ...req.body };
     if (typeof q.ApiCallId !== 'string' || !/^[\w.-]{1,128}$/.test(q.ApiCallId)) {
       return res.send(say('מזהה השיחה חסר'));
     }
@@ -211,7 +182,7 @@ function installTextSources(app, { config, ivrKey, safeEq, fetchSource }) {
         return res.send(say('ההשמעה הופסקה. אפשר להיכנס מחדש לשלוחה'));
       }
       if (calls.size >= MAX_CALLS) return res.send(say('השלוחה עמוסה כרגע. אפשר לנסות שוב בעוד רגע'));
-      state = { index: 0, expires: Date.now() + CALL_MS, loading: readSource(source, fetchSource) };
+      state = { index: 0, expires: Date.now() + CALL_MS, loading: readSource(source, fetchDocument) };
       calls.set(callKey, state);
     }
     if (state.loading) {
@@ -248,7 +219,8 @@ function installTextSources(app, { config, ivrKey, safeEq, fetchSource }) {
       return res.send(state.reply);
     }
     return res.send(play(state));
-  });
+  }, (error, _req, res, _next) => res.status(error.status === 413 ? 413 : 400)
+    .type('text/plain').set('Cache-Control', 'no-store').send('noop=invalid request'));
 }
 
 module.exports = { installTextSources };

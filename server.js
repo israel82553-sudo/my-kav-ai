@@ -6,11 +6,13 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { createWebSearch, israelDate, webRequest } = require('./web-search');
+const { installResumeRoute } = require('./yemot-resume');
+const { installSportsRoutes } = require('./sports-content');
+const { installTextSources } = require('./text-sources');
 const execFileP = require('util').promisify(require('child_process').execFile);
 // ffmpeg comes from the ffmpeg-static package (no system install needed); without it only mp3/wav files can be played
 const FFMPEG = process.env.FFMPEG_PATH || (() => { try { return require('ffmpeg-static'); } catch (e) { return null; } })();
 const app = express();
-app.use(express.urlencoded({ extended: true }));
 
 // two separate key pools: GEMINI_API_KEYS for transcription (audio understanding), GEMINI_TTS_KEYS for read-aloud
 const keyList = v => String(v || '').split(',').map(s => s.trim()).filter(Boolean);
@@ -37,6 +39,7 @@ const EXT = (process.env.EXT_PATH || '1').replace(/^\/+|\/+$/g, '');
 const TOKEN = String(process.env.YEMOT_TOKEN ||
   (process.env.YEMOT_API_USERNAME && process.env.YEMOT_API_PASSWORD ? process.env.YEMOT_API_USERNAME + ':' + process.env.YEMOT_API_PASSWORD : '')).trim();
 const API_SECRET = String(process.env.API_SECRET || '').trim();
+const RESUME_API_KEY = String(process.env.RESUME_API_KEY || '').trim();
 const PODCAST_PUBLIC_URL = String(process.env.PODCAST_PUBLIC_URL || process.env.RENDER_EXTERNAL_URL || 'https://my-kav-ai-jm11.onrender.com').replace(/\/+$/g, '');
 const MAX_TURNS_PER_HOUR = Math.max(0, parseInt(process.env.MAX_TURNS_PER_HOUR, 10) || 40);
 
@@ -45,11 +48,24 @@ const safeEq = (a, b) => {
   return x.length === y.length && crypto.timingSafeEqual(x, y);
 };
 
+installTextSources(app, {
+  config: process.env.TEXT_SOURCES_CONFIG,
+  ivrKey: process.env.TEXT_SOURCES_IVR_KEY,
+  safeEq,
+  parseForm: express.urlencoded({ extended: false, limit: '16kb' })
+});
+app.use(express.urlencoded({ extended: true }));
+
 // 1. Secret check for /yemot, /history, /selftest
 function checkApiSecret(req) {
   if (!API_SECRET) return true;
   const k = String((req.query && req.query.k) || (req.body && req.body.k) || req.get('x-api-key') || '');
   return safeEq(k, API_SECRET);
+}
+
+function checkResumeKey(req) {
+  const key = req.body?.ResumeKey;
+  return req.method === 'POST' && Boolean(RESUME_API_KEY) && typeof key === 'string' && safeEq(key, RESUME_API_KEY);
 }
 
 // 3. Rate limiting per caller phone number (turns per hour)
@@ -782,11 +798,11 @@ function startFound(s, n) {
   if (!item) return { error: 'no such result' };
   s.mediaJob = null;
   s.mediaIdx = 0;
-  if (s.podcastFlow) {
+  if (s.podcastFlow || (RESUME_API_KEY && s.podcastReturn && FFMPEG && item.src === 'podcast')) {
     s.currentFoundIndex = index;
     s.lastPodcast = { title: String(item.title || '').slice(0, 120), url: item.url, src: 'podcast' };
-    s.mediaP = preparePodcastPlayer(item, s).then(r => {
-      savePodcastBookmark(s, s.lastPodcast).catch(() => {});
+    s.mediaP = preparePodcastPlayer(item, s).then(async r => {
+      await savePodcastBookmark(s, item, r.dir);
       return r;
     }).catch(e => { console.error('podcast player preparation failed:', String(e.message).slice(0, 150)); return { error: e.message }; });
   } else {
@@ -1094,22 +1110,13 @@ async function upload(name, buf, deadline, d, ms) {
 
 async function updateYemotExtension(dir, settings, deadline) {
   if (!TOKEN) throw new Error('YEMOT_TOKEN is empty');
-  const u = new URL('UpdateExtension', YM);
-  u.searchParams.set('token', TOKEN);
-  u.searchParams.set('path', 'ivr2:' + String(dir || '').replace(/^\/+/, ''));
-  for (const [key, value] of Object.entries(settings || {})) {
-    if (value !== undefined && value !== null) u.searchParams.set(key, String(value));
-  }
-  const r = await http(u.toString(), {}, 15000, deadline || Date.now() + 20000);
-  const body = await r.text();
-  if (!r.ok) throw new Error('UpdateExtension ' + r.status + ' ' + body.slice(0, 160));
-  try {
-    const j = JSON.parse(body);
-    if (j.responseStatus && j.responseStatus !== 'OK') throw new Error('UpdateExtension ' + JSON.stringify(j).slice(0, 160));
-  } catch (e) {
-    if (String(e.message).startsWith('UpdateExtension ')) throw e;
-  }
-  return body;
+  const r = await http(YM + 'UpdateExtension', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token: TOKEN, path: 'ivr2:' + dir.replace(/^\/+/, ''), ...settings })
+  }, 15000, deadline || Date.now() + 20000);
+  if (!r.ok) throw new Error('UpdateExtension HTTP ' + r.status);
+  const result = await r.json().catch(() => null);
+  if (result?.responseStatus !== 'OK') throw new Error('UpdateExtension failed');
 }
 
 async function uploadText(name, text, deadline, d) {
@@ -1149,7 +1156,9 @@ async function downloadText(name, deadline, d) {
 }
 
 function podcastControlUrl() {
-  return PODCAST_PUBLIC_URL + '/podcast-control' + (API_SECRET ? '?k=' + encodeURIComponent(API_SECRET) : '');
+  const url = new URL(PODCAST_PUBLIC_URL + '/podcast-control');
+  if (API_SECRET) url.searchParams.set('k', API_SECRET);
+  return url.toString();
 }
 function podcastPlayerDir(s, item) {
   if (!s.podcastAnonDir) s.podcastAnonDir = String(10000000 + crypto.randomInt(0, 90000000));
@@ -1174,6 +1183,12 @@ async function preparePodcastPlayer(item, s) {
     file_amount_digits: '3-3',
     last_play_tfr: 'yes',
     save_last_play: 'yes',
+    ...(RESUME_API_KEY ? {
+      api_add_0: 'ResumeKey=' + RESUME_API_KEY,
+      api_log: 'no',
+      log_playback_play_stop: 'yes',
+      log_playback_play_stop_month_save_root_log: 'yes'
+    } : {}),
     save_change_speed: 'yes',
     control_play1: 'send_api',
     control_play2: 'send_api',
@@ -1217,49 +1232,73 @@ function podcastSeekTarget(segmentIndex, playStopMs, key, segmentSec) {
   const target = Math.max(0, current + jump);
   return { segmentIndex: Math.floor(target / segmentMs), offsetMs: Math.floor(target % segmentMs) };
 }
-async function savePodcastBookmark(s, item) {
+async function savePodcastBookmark(s, item, episodeDir) {
   if (!s.ph || !item || !item.url) return;
   const ownerDir = '/2/' + String(s.ph).replace(/\D/g, '').slice(0, 15);
-  const deadline = Date.now() + 30000;
+  const deadline = Date.now() + 5000;
   try {
-    await updateYemotExtension(ownerDir, { type: 'menu', title: 'פודקאסטים' }, deadline);
     const results = (Array.isArray(s.found) ? s.found : []).slice(0, 6)
       .filter(x => x && /^https?:\/\//i.test(String(x.url || '')))
       .map(x => ({ title: String(x.title || '').slice(0, 120), url: String(x.url) }));
-    await uploadText('lastpodcast', JSON.stringify({
+    const bookmark = JSON.stringify({
       title: String(item.title || '').slice(0, 120),
       url: String(item.url),
       index: Number.isInteger(s.currentFoundIndex) ? s.currentFoundIndex : 0,
-      results
-    }), deadline, ownerDir);
+      results,
+      segmentSec: PODCAST_SEG_SEC
+    });
+    await Promise.all([
+      uploadText('lastpodcast', bookmark, deadline, ownerDir),
+      uploadText('episode', bookmark, deadline, episodeDir)
+    ]);
   } catch (e) {
-    console.error('podcast bookmark save failed:', String(e.message).slice(0, 120));
+    console.error('podcast bookmark save failed');
   }
 }
 async function loadPodcastBookmark(s) {
   if (!s.ph) return null;
   const ownerDir = '/2/' + String(s.ph).replace(/\D/g, '').slice(0, 15);
-  try {
-    const raw = await downloadText('lastpodcast', Date.now() + 12000, ownerDir);
-    const saved = JSON.parse(raw);
-    if (saved && saved.url && /^https?:\/\//i.test(String(saved.url))) {
-      const results = Array.isArray(saved.results) ? saved.results
-        .filter(x => x && /^https?:\/\//i.test(String(x.url || '')))
-        .slice(0, 6)
-        .map(x => ({ title: String(x.title || '').slice(0, 120), url: String(x.url), src: 'podcast' })) : [];
-      return {
-        item: { title: String(saved.title || 'הפרק האחרון'), url: String(saved.url), src: 'podcast' },
-        results,
-        index: Number.isInteger(saved.index) ? Math.max(0, Math.min(saved.index, Math.max(0, results.length - 1))) : 0
-      };
-    }
-  } catch (e) {}
-  return null;
+  return loadEpisodeInfo(ownerDir, 'lastpodcast').catch(() => null);
 }
-async function ensurePodcastRootExtension() {
-  if (!TOKEN) return;
-  const link = PODCAST_PUBLIC_URL + '/yemot/2' + (API_SECRET ? '?k=' + encodeURIComponent(API_SECRET) : '');
-  await updateYemotExtension('/2', { type: 'api', api_link: link, api_url_post: 'yes', title: 'פודקאסטים' }, Date.now() + 20000);
+async function loadEpisodeInfo(dir, name = 'episode') {
+  const raw = await downloadText(name, Date.now() + 5000, dir);
+  const saved = JSON.parse(raw);
+  if (!saved?.url || !/^https?:\/\//i.test(String(saved.url))) return null;
+  const results = Array.isArray(saved.results) ? saved.results
+    .filter(x => x && /^https?:\/\//i.test(String(x.url || '')))
+    .slice(0, 6)
+    .map(x => ({ title: String(x.title || '').slice(0, 120), url: String(x.url), src: 'podcast' })) : [];
+  return {
+    item: { title: String(saved.title || 'הפרק האחרון'), url: String(saved.url), src: 'podcast' },
+    results,
+    index: Number.isInteger(saved.index) ? Math.max(0, Math.min(saved.index, Math.max(0, results.length - 1))) : 0,
+    segmentSec: Number.isInteger(saved.segmentSec) && saved.segmentSec >= 30 && saved.segmentSec <= 300
+      ? saved.segmentSec : PODCAST_SEG_SEC
+  };
+}
+
+async function podcastSegments(dir) {
+  const url = new URL('GetIVR2Dir', YM);
+  url.search = new URLSearchParams({ token: TOKEN, path: 'ivr2:' + dir });
+  const response = await http(url, {}, 5000, Date.now() + 5000);
+  const data = await response.json();
+  if (!response.ok || data.responseStatus !== 'OK') throw new Error('podcast files unavailable');
+  return (data.files || []).map(file => String(file.name || file.fileName || file.what || '').split('/').at(-1))
+    .filter(name => /^\d{3}\.wav$/i.test(name)).map(name => name.slice(0, 3)).sort();
+}
+
+async function resumeReport(month) {
+  const url = new URL('RenderYMGRFile', YM);
+  url.search = new URLSearchParams({
+    token: TOKEN, wath: 'ivr2:/Log/LogPlaybackPlayStop/LogPlaybackPlayStop.' + month + '.ymgr',
+    convertType: 'json', notLoadLang: '1'
+  });
+  const response = await http(url, {}, 6500, Date.now() + 7500);
+  if (response.status === 404) return [];
+  const data = JSON.parse(await readTextLimited(response, 8 * 1024 * 1024));
+  if (response.ok && Array.isArray(data.data)) return data.data;
+  if (/file (?:not found|does not exist)|retrieving file path/i.test(data.message || '')) return [];
+  throw new Error('playback report unavailable');
 }
 function del(name, d) {
   fetch(YM + 'FileAction?token=' + encodeURIComponent(TOKEN) + '&action=delete&what=' + encodeURIComponent(yp(name, d)), { signal: AbortSignal.timeout(8000) }).catch(() => {});
@@ -1379,9 +1418,9 @@ async function kbStep(s, q, id, T0, first) {
 }
 async function turnStep(s, q, id, T0) {
   if (s.job) return holdStep(s, id);
-  if (s.podcastFlow && s.mode === 'player') {
+  if (s.mode === 'player') {
     s.mode = 'menu';
-    return tapAny(s, 't-' + sp('הפרק הסתיים או שחזרת מהנגן. בחר פעולה להמשך'), podcastMenu(s));
+    return tapAny(s, 't-' + sp('בחר פעולה להמשך'), s.podcastFlow ? podcastMenu(s) : MENU);
   }
   if (s.mode === 'ans') {
     const d = digitsOf(q[s.p]);
@@ -1395,12 +1434,13 @@ async function turnStep(s, q, id, T0) {
       const nextSeg = await nextMediaSegment(s);
       if (nextSeg) return ansFor(s, nextSeg);
     }
-    if (s.podcastFlow && s.afterAnswer === 'podcast-player' && s.pendingPodcastPlayer) {
+    if (s.mode === 'ans' && s.afterAnswer === 'podcast-player' && s.pendingPodcastPlayer) {
       const target = s.pendingPodcastPlayer;
       s.afterAnswer = '';
       s.mode = 'player';
       return 'go_to_folder_and_play=' + target.dir + ',' + target.file + ',' + target.offsetMs;
     }
+    s.afterAnswer = '';
     if (s.mode === 'ans') return tapAny(s, 't-' + KB_MORE);
   }
   if (s.mode === 'menu') {
@@ -1958,6 +1998,7 @@ app.all(['/yemot', '/yemot/:e'], async (req, res) => {
 
     const s = calls[id] || (calls[id] = newSession(ext.d, ext.sys, ext.g, { ph: phoneOf(q), podcastFlow: isPodcastExtension }));
     if (isPodcastExtension) s.podcastFlow = true;
+    if (/^\/\d+(?:\/\d+)*$/.test(q.ApiExtension || '')) s.podcastReturn = String(q.ApiExtension);
     s.t = Date.now();
 
     if (!s.mode) {
@@ -1985,16 +2026,78 @@ app.all(['/yemot', '/yemot/:e'], async (req, res) => {
   }
 });
 
+installResumeRoute(app, {
+  authorized: req => Boolean(TOKEN && checkResumeKey(req)),
+  phoneOf, idOf, waitSec: WAIT_SEC, loadReport: resumeReport,
+  episodeInfo: loadEpisodeInfo, podcastSegments, excludedFolders: [HD, SD].filter(Boolean)
+});
+
+const sportsDir = String(process.env.SPORTS_STORAGE_EXT || '').replace(/^\/+|\/+$/g, '');
+const sportsPath = /^\d+(?:\/\d+)*$/.test(sportsDir) ? '/' + sportsDir : '';
+const sports = installSportsRoutes(app, {
+  env: process.env,
+  jsonBody: express.json({ limit: '128kb' }),
+  request: fetch,
+  readBody: readTextLimited,
+  storage: TOKEN && sportsPath ? {
+    async get(name) {
+      const file = name + '.txt';
+      const deadline = Date.now() + 9000;
+      const url = new URL('DownloadFile', YM);
+      url.search = new URLSearchParams({ token: TOKEN, path: yp(file, sportsPath) });
+      const result = await http(url, {}, 5000, deadline);
+      if (result.ok) {
+        const value = JSON.parse(await readTextLimited(result, 512 * 1024));
+        if (value && !Object.hasOwn(value, 'responseStatus')) return value;
+      } else if (result.status !== 404) {
+        throw new Error('Sports state unavailable');
+      }
+      // Confirm absence separately so a failed download cannot replace a previous state with an empty file.
+      const listingUrl = new URL('GetIVR2Dir', YM);
+      listingUrl.search = new URLSearchParams({ token: TOKEN, path: 'ivr2:' + sportsPath });
+      const listing = await http(listingUrl, {}, 4000, deadline);
+      const data = await listing.json();
+      if (!listing.ok || data.responseStatus !== 'OK' || !Array.isArray(data.files) ||
+          data.files.some(entry => String(entry?.name || entry?.fileName || entry?.what || '').split('/').at(-1) === file)) {
+        throw new Error('Sports state unavailable');
+      }
+      return null;
+    },
+    put: (name, value) => uploadText(name, JSON.stringify(value), Date.now() + 9000, sportsPath)
+  } : null
+});
+
 app.all('/podcast-control', async (req, res) => {
   res.type('text/plain');
   if (!checkApiSecret(req)) return res.status(403).send('noop=unauthorized');
   const q = { ...req.query, ...req.body };
   const id = idOf(q);
-  const s = calls[id];
-  if (!s || !s.podcastFlow || !s.podcastPlayback) return res.send('noop=no podcast session');
+  let s = calls[id];
   const key = String(q.PressKey || q.pressKey || q.presskey || '').trim();
 
   const what = String(q.what || '');
+  const ownedPath = /^(?:ivr2:)?(\/2\/(\d{7,15})\/\d{8})\/\d{3}\.wav$/i.exec(what);
+  const canRestore = API_SECRET || checkResumeKey(req);
+  if ((!s?.podcastPlayback || (ownedPath && s.podcastPlayback.dir !== ownedPath[1])) &&
+      canRestore && q.ApiCallId && ownedPath && ownedPath[2] === phoneOf(q)) {
+    const dir = ownedPath[1];
+    try {
+      const [info, segments] = await Promise.all([loadEpisodeInfo(dir).catch(() => null), podcastSegments(dir)]);
+      const parts = [];
+      for (const segment of segments) parts[Number(segment)] = segment;
+      s ||= calls[id] = newSession('/2', buildSys('2', PODCAST_EXTRA), '', { ph: ownedPath[2], podcastFlow: true });
+      Object.assign(s, {
+        mode: 'player', found: info?.results, currentFoundIndex: info?.index, lastPodcast: info?.item,
+        podcastPlayback: { dir, item: info?.item, job: { parts, done: true }, segmentSec: info?.segmentSec || PODCAST_SEG_SEC }
+      });
+    } catch {
+      return res.send('go_to_folder=/2');
+    }
+  }
+  if (!s?.podcastPlayback) {
+    return res.send(!key && Number(q.PlayStop) === -1 ? 'go_to_folder=/2' : 'noop=no podcast session');
+  }
+  s.t = Date.now();
   const fileMatch = /(?:^|\/)(\d{3})\.wav(?:$|[?#])/i.exec(what);
   const currentSegment = fileMatch ? Number(fileMatch[1]) : NaN;
 
@@ -2005,9 +2108,8 @@ app.all('/podcast-control', async (req, res) => {
     if (nextFile) {
       return res.send('go_to_folder_and_play=' + s.podcastPlayback.dir + ',' + nextFile + ',0');
     }
-    if (s.podcastPlayback.job.done) return res.send('go_to_folder=/2');
-    console.error(id, 'podcast segment not ready after wait', currentSegment + 1);
-    return res.send('go_to_folder=/2');
+    if (!s.podcastPlayback.job.done) console.error(id, 'podcast segment not ready after wait', currentSegment + 1);
+    return res.send('go_to_folder=' + (s.podcastReturn || '/2'));
   }
 
   // Yemot itself handles pause (5) and speed (7/9/0). Seek keys are routed here
@@ -2026,13 +2128,13 @@ app.all('/podcast-control', async (req, res) => {
   if (key !== '2' && key !== '8') return res.send('noop=unsupported key');
   const delta = key === '8' ? 1 : -1;
   const nextIndex = Number(s.currentFoundIndex) + delta;
-  if (!Array.isArray(s.found) || nextIndex < 0 || nextIndex >= s.found.length) return res.send('noop=no adjacent episode');
+  const item = s.found?.[nextIndex];
+  if (!item || (!s.podcastFlow && item.src !== 'podcast')) return res.send('noop=no adjacent episode');
   try {
-    const item = s.found[nextIndex];
     const target = await preparePodcastPlayer(item, s);
     s.currentFoundIndex = nextIndex;
     s.lastPodcast = { title: String(item.title || '').slice(0, 120), url: item.url, src: 'podcast' };
-    savePodcastBookmark(s, s.lastPodcast).catch(() => {});
+    await savePodcastBookmark(s, item, target.dir);
     s.pendingPodcastPlayer = target;
     s.mode = 'player';
     return res.send('go_to_folder_and_play=' + target.dir + ',' + target.file + ',' + target.offsetMs);
@@ -2223,7 +2325,5 @@ process.on('uncaughtException', e => console.error('uncaughtException', e && e.m
 
 app.listen(process.env.PORT || 3000, () => {
   console.log('kav-ai up');
-  if (TOKEN) {
-    setTimeout(() => ensurePodcastRootExtension().catch(e => console.error('podcast extension 2 setup failed:', String(e.message).slice(0, 160))), 5000).unref();
-  }
+  sports.start();
 });

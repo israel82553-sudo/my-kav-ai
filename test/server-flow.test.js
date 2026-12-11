@@ -20,7 +20,7 @@ const say = text => gem({ text });
 const recording = Buffer.alloc(128);
 recording.write('RIFF');
 
-function phone({ replies = [], keys = 'test-key', withTts = false } = {}) {
+function phone({ replies = [], keys = 'test-key', withTts = false, env = {} } = {}) {
   const calls = [];
   class TestDate extends Date {
     constructor(...args) { super(...(args.length ? args : [now])); }
@@ -33,7 +33,8 @@ function phone({ replies = [], keys = 'test-key', withTts = false } = {}) {
       return Response.json({ results: [] });
     }
     const type = destination.hostname === 'www.call2all.co.il' ? 'yemot' : 'gemini';
-    calls.push({ type, path: destination.pathname, body: typeof options.body === 'string' ? JSON.parse(options.body) : null });
+    calls.push({ type, path: destination.pathname, query: destination.search, method: options.method,
+      body: typeof options.body === 'string' ? JSON.parse(options.body) : null });
     assert.ok(replies.length, 'Unexpected network request: ' + destination.hostname);
     const reply = replies.shift();
     return Buffer.isBuffer(reply) ? new Response(reply) : Response.json(reply);
@@ -47,6 +48,9 @@ function phone({ replies = [], keys = 'test-key', withTts = false } = {}) {
   const context = vm.createContext({
     require: name => {
       if (name === 'express') return expressForTest;
+      if (name === './yemot-resume') return require('../yemot-resume');
+      if (name === './sports-content') return require('../sports-content');
+      if (name === './text-sources') return require('../text-sources');
       if (name === './web-search') {
         return {
           ...routing, israelDate: () => routing.israelDate(fixtureDate),
@@ -63,14 +67,119 @@ function phone({ replies = [], keys = 'test-key', withTts = false } = {}) {
       }
       return require(name);
     },
-    process: { env: { GROQ_API_KEYS: keys, GEMINI_API_KEYS: 'test', GEMINI_TTS_KEYS: withTts ? 'test' : '', HISTORY_EXT: '9' }, on() {} },
-    Date: TestDate, Buffer, URL, TextDecoder, AbortSignal, FormData, Blob, fetch: respond, setTimeout, setInterval,
+    process: { env: { GROQ_API_KEYS: keys, GEMINI_API_KEYS: 'test', GEMINI_TTS_KEYS: withTts ? 'test' : '', HISTORY_EXT: '9', ...env }, on() {} },
+    Date: TestDate, Buffer, URL, URLSearchParams, TextDecoder, AbortSignal, FormData, Blob, fetch: respond, setTimeout, setInterval,
     console: { log() {}, error() {} }
   });
-  vm.runInContext(source + '\nglobalThis.phone = { app, doTurn, newSession, buildSys, turnStep, historyStep };', context, { filename: 'server.js' });
+  vm.runInContext(source + '\nglobalThis.phone = { app, doTurn, newSession, buildSys, turnStep, historyStep, preparePodcastPlayer };', context, { filename: 'server.js' });
   const api = context.phone;
   return { ...api, calls, session: api.newSession('/1', api.buildSys('', ''), ''), now };
 }
+
+test('the resume route and cold podcast callback hand off the right file and offset', async t => {
+  const fixture = {
+    Phone: '0501234567', Folder: '4/3', Current: '003', PositionStop: '4320',
+    EnterDate: '10/12/2026', ExitTime: '12:50:12'
+  };
+  const env = { YEMOT_TOKEN: 'temporary', RESUME_API_KEY: 'resume-secret', GROQ_API_KEYS: '', GEMINI_API_KEYS: '' };
+  const p = phone({ env, replies: [
+    { responseStatus: 'OK', data: [fixture] }, { responseStatus: 'OK', data: [] }, { responseStatus: 'OK', data: [] },
+    { title: 'פרק שנשמר', url: 'https://audio.example/podcast.mp3', segmentSec: 60 },
+    { responseStatus: 'OK', files: [{ name: '000.wav' }, { name: '001.wav' }] }
+  ] });
+  const server = require('node:http').createServer(p.app);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const base = 'http://127.0.0.1:' + server.address().port;
+  const reply = async (route, extra = {}, secret = 'resume-secret') => {
+    const res = await fetch(base + route, {
+      method: 'POST', body: new URLSearchParams({ ApiCallId: 'resume-test', ApiPhone: '0501234567', ResumeKey: secret, ...extra })
+    });
+    return res.text();
+  };
+  assert.equal(await reply('/content/resume', {}, 'invalid'), 'noop=unauthorized');
+  assert.equal(await reply('/content/resume?rk=resume-secret&ResumeKey=resume-secret', {}, ''), 'noop=unauthorized');
+  assert.equal((await fetch(base + '/content/resume?ResumeKey=resume-secret')).status, 404);
+  assert.equal(p.calls.length, 0);
+  const menu = await reply('/content/resume');
+  assert.match(menu, /שלוחה 4 תת שלוחה 3 הקלטה 003/);
+  assert.match(menu, /,no,1,1,\d+,No,no,no,,1,1,Ok,None,,no$/);
+  const selection = /=(K\w+),/.exec(menu)[1];
+  assert.equal(await reply('/content/resume', { [selection]: '1' }), 'go_to_folder_and_play=/4/3,003,4320');
+  const what = 'ivr2:/2/0501234567/12345678/000.wav';
+  const finalFile = 'ivr2:/2/0501234567/12345678/001.wav';
+  assert.equal(await reply('/podcast-control?rk=resume-secret&ResumeKey=resume-secret', { what, PlayStop: '57000', PressKey: '3' }, ''),
+    'noop=no podcast session');
+  assert.equal(p.calls.length, 3);
+  assert.equal(await reply('/podcast-control', { what, PlayStop: '-1' }), 'go_to_folder_and_play=/2/0501234567/12345678,001,0');
+  assert.equal(await reply('/podcast-control', { what, PlayStop: '57000', PressKey: '3' }), 'go_to_folder_and_play=/2/0501234567/12345678,001,7000');
+  assert.equal(await reply('/podcast-control', { what: finalFile, PlayStop: '7000', PressKey: '1' }), 'go_to_folder_and_play=/2/0501234567/12345678,000,57000');
+  assert.equal(await reply('/podcast-control', { what: finalFile, PlayStop: '-1' }), 'go_to_folder=/2');
+});
+
+test('the generated podcast player sends ResumeKey in POST and omits it from URLs and API errors', async () => {
+  const p = phone({
+    env: { YEMOT_TOKEN: 'temporary', RESUME_API_KEY: 'resume-secret', FFMPEG_PATH: 'unused-by-test', API_SECRET: 'line-key' },
+    replies: [{ responseStatus: 'OK' }, { responseStatus: 'ERROR', message: 'Rejected ResumeKey=resume-secret' }]
+  });
+  await assert.rejects(p.preparePodcastPlayer({ url: 'https://audio.example/episode.mp3' }, p.session),
+    { message: 'UpdateExtension failed' });
+  assert.equal(p.calls.length, 2);
+  const player = p.calls[1];
+  assert.equal(player.path, '/ym/api/UpdateExtension');
+  assert.equal(player.query, '');
+  assert.equal(player.method, 'POST');
+  assert.equal(player.body.api_url_post, 'yes');
+  assert.equal(player.body.api_add_0, 'ResumeKey=resume-secret');
+  assert.equal(player.body.api_log, 'no');
+  assert.equal(new URL(player.body.api_link).search, '?k=line-key');
+});
+
+test('the server stores Telegram in Yemot and refuses to overwrite a feed after a failed download', async t => {
+  const missing = { responseStatus: 'ERROR', message: 'File unavailable' };
+  const p = phone({
+    env: { YEMOT_TOKEN: 'temporary', SPORTS_STORAGE_EXT: '88', SPORTS_IVR_KEY: 'sports-secret',
+      SPORTS_CALLER_KEY: 'caller-secret', TELEGRAM_REUSE_AUTHORIZED: 'yes', TELEGRAM_CHANNEL_ID: '-10012345',
+      TELEGRAM_WEBHOOK_SECRET: 'webhook-secret', GEMINI_API_KEYS: '', GROQ_API_KEYS: '' },
+    replies: [missing, { responseStatus: 'OK', files: [{ name: 'sports-telegram-feed.txt' }] },
+      missing, { responseStatus: 'OK', files: [] }, { responseStatus: 'OK' }]
+  });
+  const server = require('node:http').createServer(p.app);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const base = 'http://127.0.0.1:' + server.address().port + '/content/';
+  const deliver = () => fetch(base + 'telegram/webhook', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'X-Telegram-Bot-Api-Secret-Token': 'webhook-secret' },
+    body: JSON.stringify({ update_id: 1, channel_post: { chat: { id: -10012345, type: 'channel', username: 'Israelifootballupdates45' },
+      message_id: 1, date: 1796893380, text: 'עדכון מתוך קובץ ימות' } })
+  });
+  assert.equal((await deliver()).status, 503);
+  assert.deepEqual(p.calls.map(call => call.path), ['/ym/api/DownloadFile', '/ym/api/GetIVR2Dir']);
+  assert.equal((await deliver()).status, 204);
+  assert.deepEqual(p.calls.map(call => call.path).slice(2), ['/ym/api/DownloadFile', '/ym/api/GetIVR2Dir', '/ym/api/UploadTextFile']);
+  const reply = await fetch(base + 'telegram?k=sports-secret&ApiCallId=qa&SportMode=1');
+  assert.match(await reply.text(), /עדכון מתוך קובץ ימות/);
+});
+
+test('configured text routes reject local hosts and accept the key only in the POST form', async t => {
+  const source = { id: 'private', format: 'json', url: 'https://feed.internal/updates',
+    items: '$', fields: { id: 'id', text: 'text', date: 'date' } };
+  const p = phone({ env: { TEXT_SOURCES_CONFIG: JSON.stringify([source]), TEXT_SOURCES_IVR_KEY: 'text-secret' } });
+  const server = require('node:http').createServer(p.app);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const url = 'http://127.0.0.1:' + server.address().port + '/content/text/private';
+  const response = await fetch(url, {
+    method: 'POST', body: new URLSearchParams({ TextSourceKey: 'text-secret', ApiCallId: 'qa' })
+  });
+  assert.match(await response.text(), /אינו מוגדר/);
+  const wrong = await fetch(url + '?TextSourceKey=text-secret', {
+    method: 'POST', body: new URLSearchParams({ ApiCallId: 'qa' })
+  });
+  assert.equal(wrong.status, 403);
+  assert.equal(p.calls.length, 0);
+});
 
 test('a current keypad question goes directly to search and speaks verified details', async () => {
   const p = phone();

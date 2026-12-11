@@ -7,6 +7,7 @@ const os = require('os');
 const path = require('path');
 const { createWebSearch, israelDate, webRequest } = require('./web-search');
 const { installResumeRoute } = require('./yemot-resume');
+const { installSportsRoutes } = require('./sports-content');
 const execFileP = require('util').promisify(require('child_process').execFile);
 // ffmpeg comes from the ffmpeg-static package (no system install needed); without it only mp3/wav files can be played
 const FFMPEG = process.env.FFMPEG_PATH || (() => { try { return require('ffmpeg-static'); } catch (e) { return null; } })();
@@ -2026,6 +2027,41 @@ installResumeRoute(app, {
   episodeInfo: loadEpisodeInfo, podcastSegments, excludedFolders: [HD, SD].filter(Boolean)
 });
 
+const sportsDir = String(process.env.SPORTS_STORAGE_EXT || '').replace(/^\/+|\/+$/g, '');
+const sportsPath = /^\d+(?:\/\d+)*$/.test(sportsDir) ? '/' + sportsDir : '';
+const sports = installSportsRoutes(app, {
+  env: process.env,
+  jsonBody: express.json({ limit: '128kb' }),
+  request: fetch,
+  readBody: readTextLimited,
+  storage: TOKEN && sportsPath ? {
+    async get(name) {
+      const file = name + '.txt';
+      const deadline = Date.now() + 9000;
+      const url = new URL('DownloadFile', YM);
+      url.search = new URLSearchParams({ token: TOKEN, path: yp(file, sportsPath) });
+      const result = await http(url, {}, 5000, deadline);
+      if (result.ok) {
+        const value = JSON.parse(await readTextLimited(result, 512 * 1024));
+        if (value && !Object.hasOwn(value, 'responseStatus')) return value;
+      } else if (result.status !== 404) {
+        throw new Error('Sports state unavailable');
+      }
+      // Confirm absence separately so a failed download cannot replace a previous state with an empty file.
+      const listingUrl = new URL('GetIVR2Dir', YM);
+      listingUrl.search = new URLSearchParams({ token: TOKEN, path: 'ivr2:' + sportsPath });
+      const listing = await http(listingUrl, {}, 4000, deadline);
+      const data = await listing.json();
+      if (!listing.ok || data.responseStatus !== 'OK' || !Array.isArray(data.files) ||
+          data.files.some(entry => String(entry?.name || entry?.fileName || entry?.what || '').split('/').at(-1) === file)) {
+        throw new Error('Sports state unavailable');
+      }
+      return null;
+    },
+    put: (name, value) => uploadText(name, JSON.stringify(value), Date.now() + 9000, sportsPath)
+  } : null
+});
+
 app.all('/podcast-control', async (req, res) => {
   res.type('text/plain');
   if (!checkApiSecret(req)) return res.status(403).send('noop=unauthorized');
@@ -2284,4 +2320,5 @@ process.on('uncaughtException', e => console.error('uncaughtException', e && e.m
 
 app.listen(process.env.PORT || 3000, () => {
   console.log('kav-ai up');
+  sports.start();
 });

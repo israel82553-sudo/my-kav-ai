@@ -48,6 +48,7 @@ function phone({ replies = [], keys = 'test-key', withTts = false, env = {} } = 
     require: name => {
       if (name === 'express') return expressForTest;
       if (name === './yemot-resume') return require('../yemot-resume');
+      if (name === './sports-content') return require('../sports-content');
       if (name === './web-search') {
         return {
           ...routing, israelDate: () => routing.israelDate(fixtureDate),
@@ -102,6 +103,33 @@ test('the resume route and cold podcast callback hand off the right file and off
   const what = 'ivr2:/2/0501234567/12345678/000.wav';
   assert.equal(await reply('/podcast-control', { what, PlayStop: '-1' }), 'go_to_folder_and_play=/2/0501234567/12345678,001,0');
   assert.equal(await reply('/podcast-control', { what, PlayStop: '57000', PressKey: '3' }), 'go_to_folder_and_play=/2/0501234567/12345678,001,7000');
+});
+
+test('the server stores Telegram in Yemot and refuses to overwrite a feed after a failed download', async t => {
+  const missing = { responseStatus: 'ERROR', message: 'File unavailable' };
+  const p = phone({
+    env: { YEMOT_TOKEN: 'temporary', SPORTS_STORAGE_EXT: '88', SPORTS_IVR_KEY: 'sports-secret',
+      SPORTS_CALLER_KEY: 'caller-secret', TELEGRAM_REUSE_AUTHORIZED: 'yes', TELEGRAM_CHANNEL_ID: '-10012345',
+      TELEGRAM_WEBHOOK_SECRET: 'webhook-secret', GEMINI_API_KEYS: '', GROQ_API_KEYS: '' },
+    replies: [missing, { responseStatus: 'OK', files: [{ name: 'sports-telegram-feed.txt' }] },
+      missing, { responseStatus: 'OK', files: [] }, { responseStatus: 'OK' }]
+  });
+  const server = require('node:http').createServer(p.app);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const base = 'http://127.0.0.1:' + server.address().port + '/content/';
+  const deliver = () => fetch(base + 'telegram/webhook', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'X-Telegram-Bot-Api-Secret-Token': 'webhook-secret' },
+    body: JSON.stringify({ update_id: 1, channel_post: { chat: { id: -10012345, type: 'channel', username: 'Israelifootballupdates45' },
+      message_id: 1, date: 1796893380, text: 'עדכון מתוך קובץ ימות' } })
+  });
+  assert.equal((await deliver()).status, 503);
+  assert.deepEqual(p.calls.map(call => call.path), ['/ym/api/DownloadFile', '/ym/api/GetIVR2Dir']);
+  assert.equal((await deliver()).status, 204);
+  assert.deepEqual(p.calls.map(call => call.path).slice(2), ['/ym/api/DownloadFile', '/ym/api/GetIVR2Dir', '/ym/api/UploadTextFile']);
+  const reply = await fetch(base + 'telegram?k=sports-secret&ApiCallId=qa&SportMode=1');
+  assert.match(await reply.text(), /עדכון מתוך קובץ ימות/);
 });
 
 test('a current keypad question goes directly to search and speaks verified details', async () => {

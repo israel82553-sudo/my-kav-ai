@@ -49,6 +49,7 @@ function phone({ replies = [], keys = 'test-key', withTts = false, env = {} } = 
       if (name === 'express') return expressForTest;
       if (name === './yemot-resume') return require('../yemot-resume');
       if (name === './sports-content') return require('../sports-content');
+      if (name === './text-sources') return require('../text-sources');
       if (name === './web-search') {
         return {
           ...routing, israelDate: () => routing.israelDate(fixtureDate),
@@ -130,6 +131,18 @@ test('the server stores Telegram in Yemot and refuses to overwrite a feed after 
   assert.deepEqual(p.calls.map(call => call.path).slice(2), ['/ym/api/DownloadFile', '/ym/api/GetIVR2Dir', '/ym/api/UploadTextFile']);
   const reply = await fetch(base + 'telegram?k=sports-secret&ApiCallId=qa&SportMode=1');
   assert.match(await reply.text(), /עדכון מתוך קובץ ימות/);
+});
+
+test('configured text routes use the server outbound safeguards', async t => {
+  const source = { id: 'private', format: 'json', url: 'https://feed.internal/updates',
+    items: '$', fields: { id: 'id', text: 'text', date: 'date' } };
+  const p = phone({ env: { TEXT_SOURCES_CONFIG: JSON.stringify([source]), TEXT_SOURCES_IVR_KEY: 'text-secret' } });
+  const server = require('node:http').createServer(p.app);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const response = await fetch('http://127.0.0.1:' + server.address().port + '/content/text/private?k=text-secret&ApiCallId=qa');
+  assert.match(await response.text(), /לא ניתן לקרוא/);
+  assert.equal(p.calls.length, 0);
 });
 
 test('a current keypad question goes directly to search and speaks verified details', async () => {

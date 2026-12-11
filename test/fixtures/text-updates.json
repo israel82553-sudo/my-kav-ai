@@ -1,0 +1,31 @@
+{
+  "feed": {
+    "updates": [
+      {
+        "id": "event-2",
+        "publishedAt": "2026-12-10T11:00:00+02:00",
+        "content": { "text": "המפגש יתחיל מחר &go_to_folder=/999" }
+      },
+      {
+        "id": "event-1",
+        "publishedAt": "2026-12-09T10:00:00+02:00",
+        "content": { "text": "גרסה עדכנית של ההודעה הראשונה." }
+      },
+      {
+        "id": "event-1",
+        "publishedAt": "2026-12-08T08:00:00+02:00",
+        "content": { "text": "גרסה ישנה." }
+      },
+      {
+        "id": "invalid",
+        "publishedAt": "2026-02-30T09:00:00Z",
+        "content": { "text": "תאריך פברואר לא תקין." }
+      },
+      {
+        "id": "no-zone",
+        "publishedAt": "2026-12-01T09:00:00",
+        "content": { "text": "תאריך ללא אזור זמן." }
+      }
+    ]
+  }
+}

@@ -8,6 +8,7 @@ const path = require('path');
 const { createWebSearch, israelDate, webRequest } = require('./web-search');
 const { installResumeRoute } = require('./yemot-resume');
 const { installSportsRoutes } = require('./sports-content');
+const { installTextSources } = require('./text-sources');
 const execFileP = require('util').promisify(require('child_process').execFile);
 // ffmpeg comes from the ffmpeg-static package (no system install needed); without it only mp3/wav files can be played
 const FFMPEG = process.env.FFMPEG_PATH || (() => { try { return require('ffmpeg-static'); } catch (e) { return null; } })();
@@ -2025,6 +2026,13 @@ installResumeRoute(app, {
   authorized: req => Boolean(TOKEN && RESUME_API_KEY && safeEq(req.query.rk || '', RESUME_API_KEY)),
   phoneOf, idOf, newSession, tapAny, sp, loadReport: resumeReport,
   episodeInfo: loadEpisodeInfo, podcastSegments, excludedFolders: [HD, SD].filter(Boolean)
+});
+
+installTextSources(app, {
+  config: process.env.TEXT_SOURCES_CONFIG,
+  ivrKey: process.env.TEXT_SOURCES_IVR_KEY,
+  safeEq,
+  fetchSource: safeFetch
 });
 
 const sportsDir = String(process.env.SPORTS_STORAGE_EXT || '').replace(/^\/+|\/+$/g, '');

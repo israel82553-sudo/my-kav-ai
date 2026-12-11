@@ -10,7 +10,7 @@ const safeText = value => value.replace(/(?<=\d)\.(?=\d)/g, ' נקודה ')
   .replace(/(?<=\d)-(?=\d)/g, '–').replace(/[.\-&|=]/g, ' ').replace(/\s+/g, ' ').trim();
 const say = value => 'id_list_message=t-' + safeText(value);
 
-function read(text, name, keys, wait) {
+function read(text, name, keys, wait, { confirm = true } = {}) {
   const parts = [];
   let remaining = safeText(text);
   while (remaining.length > 900) {
@@ -20,7 +20,7 @@ function read(text, name, keys, wait) {
     remaining = remaining.slice(end).trimStart();
   }
   parts.push(remaining);
-  return 'read=t-' + parts.join('.t-') + '=' + name + ',no,1,1,' + wait + ',No,no,no,,' + keys + ',1,Ok,None';
+  return 'read=t-' + parts.join('.t-') + '=' + name + ',no,1,1,' + wait + ',No,no,no,,' + keys + ',1,Ok,None' + (confirm ? '' : ',,no');
 }
 
 function announcement(item) {

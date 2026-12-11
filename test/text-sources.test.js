@@ -39,10 +39,10 @@ async function createLine(t, options = {}) {
   t.after(() => new Promise(resolve => server.close(resolve)));
   return {
     fetches,
-    async call(source, fields = {}, { secret = 'fixture-secret', id = 'sample-call', query = '' } = {}) {
+    async call(source, fields = {}, { secret = 'fixture-secret', id = 'sample-call', phone = '0501234567', query = '' } = {}) {
       const base = 'http://127.0.0.1:' + server.address().port + '/content/text/';
       const response = await fetch(base + source + query, {
-        method: 'POST', body: new URLSearchParams({ TextSourceKey: secret, ApiCallId: id, ...fields })
+        method: 'POST', body: new URLSearchParams({ TextSourceKey: secret, ApiCallId: id, ApiPhone: phone, ...fields })
       });
       return { status: response.status, text: await response.text() };
     }
@@ -56,6 +56,7 @@ test('HTML rules extract text and metadata, and IVR keys navigate a snapshot wit
   assert.match((await line.call('unknown')).text, /אינו מוגדר/);
   assert.equal(line.fetches.length, 0);
   const first = (await line.call('html', { url: 'https://request.example/override' })).text;
+  assert.match(first, /,no,1,1,3,No,no,no,,0123,1,Ok,None,,no$/);
   assert.match(first, /בשעה 09:35 מאת מערכת הדוגמה עדכון לשכונה/);
   assert.match(first, /1 נקודה 5 קילומטר נקודת המפגש ליד הספרייה הגן/);
   assert.doesNotMatch(first, /hidden|ללא מזהה/);
@@ -68,7 +69,10 @@ test('HTML rules extract text and metadata, and IVR keys navigate a snapshot wit
   assert.equal((await line.call('html', { [nonce(second)]: '2' })).text, back);
   const replay = (await line.call('html', { [nonce(back)]: '3' })).text;
   assert.match(replay, /עדכון לשכונה/);
-  assert.match((await line.call('html', { [nonce(replay)]: '0' })).text, /סיום העדכונים/);
+  const stop = { [nonce(replay)]: '0' };
+  const stopped = (await line.call('html', stop)).text;
+  assert.match(stopped, /^id_list_message=t-סיום העדכונים$/);
+  assert.equal((await line.call('html', stop)).text, stopped);
   assert.equal(line.fetches.length, 1);
   assert.match((await line.call('html')).text, /עדכון לשכונה/);
   assert.equal(line.fetches.length, 2);
@@ -79,11 +83,32 @@ test('JSON rules support nested fields, reject malformed records and deduplicate
   const first = (await line.call('json')).text;
   assert.match(first, /גרסה עדכנית/);
   assert.doesNotMatch(first, /גרסה ישנה|ללא אזור זמן|פברואר/);
-  const next = (await line.call('json', { [nonce(first)]: 'None' })).text;
+  const advance = { [nonce(first)]: 'None' };
+  const [{ text: next }, { text: retry }] = await Promise.all([line.call('json', advance), line.call('json', advance)]);
   assert.match(next, /המפגש יתחיל מחר/);
+  assert.equal(retry, next);
   assert.doesNotMatch(next, /&go_to_folder=/);
-  assert.match((await line.call('json', { [nonce(next)]: 'None' })).text, /סוף העדכונים/);
+  const finish = { ...advance, [nonce(next)]: 'None' };
+  const ended = (await line.call('json', finish)).text;
+  assert.match(ended, /^id_list_message=t-הגעתם לסוף העדכונים$/);
+  assert.equal((await line.call('json', finish)).text, ended);
   assert.equal(line.fetches.length, 1);
+});
+
+test('two phones with the same ApiCallId have separate snapshots, navigation and hangups', async t => {
+  const line = await createLine(t);
+  const other = { phone: '0507654321' };
+  const [first, repeated, second] = await Promise.all([line.call('html'), line.call('html'), line.call('html', {}, other)]);
+  assert.equal(repeated.text, first.text);
+  assert.notEqual(nonce(second.text), nonce(first.text));
+  assert.equal(line.fetches.length, 2);
+  const advance = { [nonce(first.text)]: '1' };
+  assert.match((await line.call('html', advance)).text, /הספרייה נפתחה/);
+  assert.equal((await line.call('html', advance, other)).text, second.text);
+  assert.equal((await line.call('html', { hangup: 'yes' })).text, 'noop=bye');
+  assert.match((await line.call('html', advance)).text, /ההשמעה הופסקה/);
+  assert.match((await line.call('html', { [nonce(second.text)]: '1' }, other)).text, /הספרייה נפתחה/);
+  assert.equal(line.fetches.length, 2);
 });
 
 test('a failed feed can be retried without retaining a partial call snapshot', async t => {

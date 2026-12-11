@@ -63,6 +63,11 @@ function checkApiSecret(req) {
   return safeEq(k, API_SECRET);
 }
 
+function checkResumeKey(req) {
+  const key = req.body?.ResumeKey;
+  return req.method === 'POST' && Boolean(RESUME_API_KEY) && typeof key === 'string' && safeEq(key, RESUME_API_KEY);
+}
+
 // 3. Rate limiting per caller phone number (turns per hour)
 const rateMap = new Map();
 setInterval(() => {
@@ -1105,22 +1110,13 @@ async function upload(name, buf, deadline, d, ms) {
 
 async function updateYemotExtension(dir, settings, deadline) {
   if (!TOKEN) throw new Error('YEMOT_TOKEN is empty');
-  const u = new URL('UpdateExtension', YM);
-  u.searchParams.set('token', TOKEN);
-  u.searchParams.set('path', 'ivr2:' + String(dir || '').replace(/^\/+/, ''));
-  for (const [key, value] of Object.entries(settings || {})) {
-    if (value !== undefined && value !== null) u.searchParams.set(key, String(value));
-  }
-  const r = await http(u.toString(), {}, 15000, deadline || Date.now() + 20000);
-  const body = await r.text();
-  if (!r.ok) throw new Error('UpdateExtension ' + r.status + ' ' + body.slice(0, 160));
-  try {
-    const j = JSON.parse(body);
-    if (j.responseStatus && j.responseStatus !== 'OK') throw new Error('UpdateExtension ' + JSON.stringify(j).slice(0, 160));
-  } catch (e) {
-    if (String(e.message).startsWith('UpdateExtension ')) throw e;
-  }
-  return body;
+  const r = await http(YM + 'UpdateExtension', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token: TOKEN, path: 'ivr2:' + dir.replace(/^\/+/, ''), ...settings })
+  }, 15000, deadline || Date.now() + 20000);
+  if (!r.ok) throw new Error('UpdateExtension HTTP ' + r.status);
+  const result = await r.json().catch(() => null);
+  if (result?.responseStatus !== 'OK') throw new Error('UpdateExtension failed');
 }
 
 async function uploadText(name, text, deadline, d) {
@@ -1162,7 +1158,6 @@ async function downloadText(name, deadline, d) {
 function podcastControlUrl() {
   const url = new URL(PODCAST_PUBLIC_URL + '/podcast-control');
   if (API_SECRET) url.searchParams.set('k', API_SECRET);
-  if (RESUME_API_KEY) url.searchParams.set('rk', RESUME_API_KEY);
   return url.toString();
 }
 function podcastPlayerDir(s, item) {
@@ -1189,6 +1184,8 @@ async function preparePodcastPlayer(item, s) {
     last_play_tfr: 'yes',
     save_last_play: 'yes',
     ...(RESUME_API_KEY ? {
+      api_add_0: 'ResumeKey=' + RESUME_API_KEY,
+      api_log: 'no',
       log_playback_play_stop: 'yes',
       log_playback_play_stop_month_save_root_log: 'yes'
     } : {}),
@@ -2030,8 +2027,8 @@ app.all(['/yemot', '/yemot/:e'], async (req, res) => {
 });
 
 installResumeRoute(app, {
-  authorized: req => Boolean(TOKEN && RESUME_API_KEY && safeEq(req.query.rk || '', RESUME_API_KEY)),
-  phoneOf, idOf, newSession, tapAny, sp, loadReport: resumeReport,
+  authorized: req => Boolean(TOKEN && checkResumeKey(req)),
+  phoneOf, idOf, waitSec: WAIT_SEC, loadReport: resumeReport,
   episodeInfo: loadEpisodeInfo, podcastSegments, excludedFolders: [HD, SD].filter(Boolean)
 });
 
@@ -2080,7 +2077,7 @@ app.all('/podcast-control', async (req, res) => {
 
   const what = String(q.what || '');
   const ownedPath = /^(?:ivr2:)?(\/2\/(\d{7,15})\/\d{8})\/\d{3}\.wav$/i.exec(what);
-  const canRestore = API_SECRET || (RESUME_API_KEY && safeEq(req.query.rk || '', RESUME_API_KEY));
+  const canRestore = API_SECRET || checkResumeKey(req);
   if ((!s?.podcastPlayback || (ownedPath && s.podcastPlayback.dir !== ownedPath[1])) &&
       canRestore && q.ApiCallId && ownedPath && ownedPath[2] === phoneOf(q)) {
     const dir = ownedPath[1];

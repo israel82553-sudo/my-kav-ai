@@ -154,7 +154,7 @@ function installTextSources(app, { config, ivrKey, safeEq, parseForm, fetchDocum
     state.nonce = 'T' + randomBytes(8).toString('hex');
     state.expires = Date.now() + CALL_MS;
     const item = state.items[state.index];
-    state.reply = read(prefix + announcement(item), state.nonce, '0123', 3);
+    state.reply = read(prefix + announcement(item), state.nonce, '0123', 3, { confirm: false });
     return state.reply;
   }
 
@@ -169,7 +169,8 @@ function installTextSources(app, { config, ivrKey, safeEq, parseForm, fetchDocum
     if (typeof q.ApiCallId !== 'string' || !/^[\w.-]{1,128}$/.test(q.ApiCallId)) {
       return res.send(say('מזהה השיחה חסר'));
     }
-    const callKey = req.params.source + '/' + q.ApiCallId;
+    const phone = typeof q.ApiPhone === 'string' ? q.ApiPhone : '';
+    const callKey = JSON.stringify([req.params.source, phone, q.ApiCallId]);
     expireCalls();
     if (q.hangup === 'yes') {
       calls.delete(callKey);
@@ -177,8 +178,14 @@ function installTextSources(app, { config, ivrKey, safeEq, parseForm, fetchDocum
     }
 
     let state = calls.get(callKey);
+    const hasCallback = Object.keys(q).some(name => CALLBACK.test(name));
+    if (state?.finished) {
+      if (hasCallback) return res.send(state.reply);
+      calls.delete(callKey);
+      state = undefined;
+    }
     if (!state) {
-      if (Object.keys(q).some(name => CALLBACK.test(name))) {
+      if (hasCallback) {
         return res.send(say('ההשמעה הופסקה. אפשר להיכנס מחדש לשלוחה'));
       }
       if (calls.size >= MAX_CALLS) return res.send(say('השלוחה עמוסה כרגע. אפשר לנסות שוב בעוד רגע'));
@@ -202,16 +209,16 @@ function installTextSources(app, { config, ivrKey, safeEq, parseForm, fetchDocum
         '. לעדכון הבא הקישו 1. לקודם הקישו 2. להשמעה חוזרת הקישו 3. ליציאה הקישו 0. ');
     }
     if (!Object.hasOwn(q, state.nonce)) return res.send(state.reply);
-    const key = q[state.nonce];
-    if (key === '0') {
-      calls.delete(callKey);
-      return res.send(say('סיום העדכונים'));
+    function finish(message) {
+      const reply = say(message);
+      // Keep only the terminal reply for retries, without retaining the feed items.
+      calls.set(callKey, { finished: true, reply, expires: Date.now() + 60_000 });
+      return res.send(reply);
     }
+    const key = q[state.nonce];
+    if (key === '0') return finish('סיום העדכונים');
     if (key === '1' || key === 'None') {
-      if (state.index + 1 >= state.items.length) {
-        calls.delete(callKey);
-        return res.send(say('הגעתם לסוף העדכונים'));
-      }
+      if (state.index + 1 >= state.items.length) return finish('הגעתם לסוף העדכונים');
       state.index++;
     } else if (key === '2') {
       state.index = Math.max(0, state.index - 1);

@@ -33,7 +33,8 @@ function phone({ replies = [], keys = 'test-key', withTts = false, env = {} } = 
       return Response.json({ results: [] });
     }
     const type = destination.hostname === 'www.call2all.co.il' ? 'yemot' : 'gemini';
-    calls.push({ type, path: destination.pathname, body: typeof options.body === 'string' ? JSON.parse(options.body) : null });
+    calls.push({ type, path: destination.pathname, query: destination.search, method: options.method,
+      body: typeof options.body === 'string' ? JSON.parse(options.body) : null });
     assert.ok(replies.length, 'Unexpected network request: ' + destination.hostname);
     const reply = replies.shift();
     return Buffer.isBuffer(reply) ? new Response(reply) : Response.json(reply);
@@ -70,7 +71,7 @@ function phone({ replies = [], keys = 'test-key', withTts = false, env = {} } = 
     Date: TestDate, Buffer, URL, URLSearchParams, TextDecoder, AbortSignal, FormData, Blob, fetch: respond, setTimeout, setInterval,
     console: { log() {}, error() {} }
   });
-  vm.runInContext(source + '\nglobalThis.phone = { app, doTurn, newSession, buildSys, turnStep, historyStep };', context, { filename: 'server.js' });
+  vm.runInContext(source + '\nglobalThis.phone = { app, doTurn, newSession, buildSys, turnStep, historyStep, preparePodcastPlayer };', context, { filename: 'server.js' });
   const api = context.phone;
   return { ...api, calls, session: api.newSession('/1', api.buildSys('', ''), ''), now };
 }
@@ -90,20 +91,48 @@ test('the resume route and cold podcast callback hand off the right file and off
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => server.close());
   const base = 'http://127.0.0.1:' + server.address().port;
-  const reply = async (route, extra = {}, secret = 'resume-secret', caller = '0501234567') => {
-    const res = await fetch(base + route + '?rk=' + secret, {
-      method: 'POST', body: new URLSearchParams({ ApiCallId: 'resume-test', ApiPhone: caller, ...extra })
+  const reply = async (route, extra = {}, secret = 'resume-secret') => {
+    const res = await fetch(base + route, {
+      method: 'POST', body: new URLSearchParams({ ApiCallId: 'resume-test', ApiPhone: '0501234567', ResumeKey: secret, ...extra })
     });
     return res.text();
   };
   assert.equal(await reply('/content/resume', {}, 'invalid'), 'noop=unauthorized');
+  assert.equal(await reply('/content/resume?rk=resume-secret&ResumeKey=resume-secret', {}, ''), 'noop=unauthorized');
+  assert.equal((await fetch(base + '/content/resume?ResumeKey=resume-secret')).status, 404);
+  assert.equal(p.calls.length, 0);
   const menu = await reply('/content/resume');
   assert.match(menu, /שלוחה 4 תת שלוחה 3 הקלטה 003/);
+  assert.match(menu, /,no,1,1,\d+,No,no,no,,1,1,Ok,None,,no$/);
   const selection = /=(K\w+),/.exec(menu)[1];
   assert.equal(await reply('/content/resume', { [selection]: '1' }), 'go_to_folder_and_play=/4/3,003,4320');
   const what = 'ivr2:/2/0501234567/12345678/000.wav';
+  const finalFile = 'ivr2:/2/0501234567/12345678/001.wav';
+  assert.equal(await reply('/podcast-control?rk=resume-secret&ResumeKey=resume-secret', { what, PlayStop: '57000', PressKey: '3' }, ''),
+    'noop=no podcast session');
+  assert.equal(p.calls.length, 3);
   assert.equal(await reply('/podcast-control', { what, PlayStop: '-1' }), 'go_to_folder_and_play=/2/0501234567/12345678,001,0');
   assert.equal(await reply('/podcast-control', { what, PlayStop: '57000', PressKey: '3' }), 'go_to_folder_and_play=/2/0501234567/12345678,001,7000');
+  assert.equal(await reply('/podcast-control', { what: finalFile, PlayStop: '7000', PressKey: '1' }), 'go_to_folder_and_play=/2/0501234567/12345678,000,57000');
+  assert.equal(await reply('/podcast-control', { what: finalFile, PlayStop: '-1' }), 'go_to_folder=/2');
+});
+
+test('the generated podcast player sends ResumeKey in POST and omits it from URLs and API errors', async () => {
+  const p = phone({
+    env: { YEMOT_TOKEN: 'temporary', RESUME_API_KEY: 'resume-secret', FFMPEG_PATH: 'unused-by-test', API_SECRET: 'line-key' },
+    replies: [{ responseStatus: 'OK' }, { responseStatus: 'ERROR', message: 'Rejected ResumeKey=resume-secret' }]
+  });
+  await assert.rejects(p.preparePodcastPlayer({ url: 'https://audio.example/episode.mp3' }, p.session),
+    { message: 'UpdateExtension failed' });
+  assert.equal(p.calls.length, 2);
+  const player = p.calls[1];
+  assert.equal(player.path, '/ym/api/UpdateExtension');
+  assert.equal(player.query, '');
+  assert.equal(player.method, 'POST');
+  assert.equal(player.body.api_url_post, 'yes');
+  assert.equal(player.body.api_add_0, 'ResumeKey=resume-secret');
+  assert.equal(player.body.api_log, 'no');
+  assert.equal(new URL(player.body.api_link).search, '?k=line-key');
 });
 
 test('the server stores Telegram in Yemot and refuses to overwrite a feed after a failed download', async t => {

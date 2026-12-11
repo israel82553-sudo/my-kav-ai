@@ -1,3 +1,6 @@
+const { randomBytes } = require('node:crypto');
+const { read, say } = require('./yemot-tts');
+
 // The monthly YMGR report is read-only; Yemot owns the actual files and offsets.
 const folderPath = value => {
   const path = '/' + String(value ?? '').replace(/^ivr2:/i, '').replace(/^\/+|\/+$/g, '');
@@ -49,14 +52,14 @@ function reportMonths(now) {
   return [0, 1, 2].map(back => new Date(Date.UTC(year, month - 1 - back, 1)).toISOString().slice(0, 7));
 }
 
-function installResumeRoute(app, { authorized, phoneOf, idOf, newSession, tapAny, sp, loadReport,
+function installResumeRoute(app, { authorized, phoneOf, idOf, waitSec, loadReport,
   episodeInfo, podcastSegments, excludedFolders }) {
   const sessions = new Map();
-  app.all('/content/resume', async (req, res) => {
+  app.post('/content/resume', async (req, res) => {
     res.type('text/plain').set('Cache-Control', 'no-store');
-    const speak = text => res.send('id_list_message=t-' + sp(text));
+    const speak = text => res.send(say(text));
     if (!authorized(req)) return res.status(403).send('noop=unauthorized');
-    const q = { ...req.query, ...req.body };
+    const q = req.body;
     const phone = phoneOf(q);
     if (!phone || !q.ApiCallId) return speak('לא זוהה מספר המתקשר');
     const now = Date.now();
@@ -94,9 +97,9 @@ function installResumeRoute(app, { authorized, phoneOf, idOf, newSession, tapAny
       }
       if (!choices.length) return speak('לא נמצאו הקלטות קודמות ברשימה. אפשר לבחור בהאזנה אחרונה בתפריט');
       const menu = choices.map((item, i) => 'להמשך ' + item.title + ' הקישו ' + (i + 1)).join(' ');
-      const next = newSession('', '', '', { expires: now + 300000, choices });
+      const next = { p: 'K' + randomBytes(8).toString('hex'), expires: now + 300000, choices };
       sessions.set(id, next);
-      return res.send(tapAny(next, 't-בחרו הקלטה להמשך', sp(menu)));
+      return res.send(read('בחרו הקלטה להמשך. ' + menu, next.p, '1234567'.slice(0, choices.length), waitSec, { confirm: false }));
     } catch {
       return speak('רשימת ההאזנות אינה זמינה כרגע. אפשר לבחור בהאזנה אחרונה בתפריט');
     }

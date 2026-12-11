@@ -20,7 +20,7 @@ const say = text => gem({ text });
 const recording = Buffer.alloc(128);
 recording.write('RIFF');
 
-function phone({ replies = [], keys = 'test-key', withTts = false } = {}) {
+function phone({ replies = [], keys = 'test-key', withTts = false, env = {} } = {}) {
   const calls = [];
   class TestDate extends Date {
     constructor(...args) { super(...(args.length ? args : [now])); }
@@ -47,6 +47,7 @@ function phone({ replies = [], keys = 'test-key', withTts = false } = {}) {
   const context = vm.createContext({
     require: name => {
       if (name === 'express') return expressForTest;
+      if (name === './yemot-resume') return require('../yemot-resume');
       if (name === './web-search') {
         return {
           ...routing, israelDate: () => routing.israelDate(fixtureDate),
@@ -63,14 +64,45 @@ function phone({ replies = [], keys = 'test-key', withTts = false } = {}) {
       }
       return require(name);
     },
-    process: { env: { GROQ_API_KEYS: keys, GEMINI_API_KEYS: 'test', GEMINI_TTS_KEYS: withTts ? 'test' : '', HISTORY_EXT: '9' }, on() {} },
-    Date: TestDate, Buffer, URL, TextDecoder, AbortSignal, FormData, Blob, fetch: respond, setTimeout, setInterval,
+    process: { env: { GROQ_API_KEYS: keys, GEMINI_API_KEYS: 'test', GEMINI_TTS_KEYS: withTts ? 'test' : '', HISTORY_EXT: '9', ...env }, on() {} },
+    Date: TestDate, Buffer, URL, URLSearchParams, TextDecoder, AbortSignal, FormData, Blob, fetch: respond, setTimeout, setInterval,
     console: { log() {}, error() {} }
   });
   vm.runInContext(source + '\nglobalThis.phone = { app, doTurn, newSession, buildSys, turnStep, historyStep };', context, { filename: 'server.js' });
   const api = context.phone;
   return { ...api, calls, session: api.newSession('/1', api.buildSys('', ''), ''), now };
 }
+
+test('the resume route and cold podcast callback hand off the right file and offset', async t => {
+  const fixture = {
+    Phone: '0501234567', Folder: '4/3', Current: '003', PositionStop: '4320',
+    EnterDate: '10/12/2026', ExitTime: '12:50:12'
+  };
+  const env = { YEMOT_TOKEN: 'temporary', RESUME_API_KEY: 'resume-secret', GROQ_API_KEYS: '', GEMINI_API_KEYS: '' };
+  const p = phone({ env, replies: [
+    { responseStatus: 'OK', data: [fixture] }, { responseStatus: 'OK', data: [] }, { responseStatus: 'OK', data: [] },
+    { title: 'פרק שנשמר', url: 'https://audio.example/podcast.mp3', segmentSec: 60 },
+    { responseStatus: 'OK', files: [{ name: '000.wav' }, { name: '001.wav' }] }
+  ] });
+  const server = require('node:http').createServer(p.app);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const base = 'http://127.0.0.1:' + server.address().port;
+  const reply = async (route, extra = {}, secret = 'resume-secret', caller = '0501234567') => {
+    const res = await fetch(base + route + '?rk=' + secret, {
+      method: 'POST', body: new URLSearchParams({ ApiCallId: 'resume-test', ApiPhone: caller, ...extra })
+    });
+    return res.text();
+  };
+  assert.equal(await reply('/content/resume', {}, 'invalid'), 'noop=unauthorized');
+  const menu = await reply('/content/resume');
+  assert.match(menu, /שלוחה 4 תת שלוחה 3 הקלטה 003/);
+  const selection = /=(K\w+),/.exec(menu)[1];
+  assert.equal(await reply('/content/resume', { [selection]: '1' }), 'go_to_folder_and_play=/4/3,003,4320');
+  const what = 'ivr2:/2/0501234567/12345678/000.wav';
+  assert.equal(await reply('/podcast-control', { what, PlayStop: '-1' }), 'go_to_folder_and_play=/2/0501234567/12345678,001,0');
+  assert.equal(await reply('/podcast-control', { what, PlayStop: '57000', PressKey: '3' }), 'go_to_folder_and_play=/2/0501234567/12345678,001,7000');
+});
 
 test('a current keypad question goes directly to search and speaks verified details', async () => {
   const p = phone();

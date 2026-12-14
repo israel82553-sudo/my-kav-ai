@@ -39,7 +39,7 @@ function publicLookup(resolve) {
     // Return the vetted addresses to the TLS socket itself so it cannot resolve the hostname a second time.
     resolve(hostname, { all: true }, (error, records) => {
       if (error || !records?.length || !records.every(isPublicRecord)) {
-        return callback(new Error('Text source DNS is unavailable or non-public'));
+        return callback(Object.assign(new Error('Text source DNS is unavailable or non-public'), { code: 'SOURCE_DNS' }));
       }
       if (options.all) return callback(null, records);
       const record = records.find(record => !options.family || record.family === options.family);
@@ -50,16 +50,19 @@ function publicLookup(resolve) {
 }
 
 async function consume(response) {
-  if (response.statusCode < 200 || response.statusCode >= 300 ||
-      Number(response.headers['content-length']) > MAX_BYTES) {
+  if (response.statusCode < 200 || response.statusCode >= 300) {
     response.destroy();
-    throw new Error('Text source rejected by HTTP or size limit');
+    throw Object.assign(new Error('Text source rejected by HTTP'), { code: 'SOURCE_HTTP', status: response.statusCode });
+  }
+  if (Number(response.headers['content-length']) > MAX_BYTES) {
+    response.destroy();
+    throw Object.assign(new Error('Text source rejected by size limit'), { code: 'SOURCE_SIZE' });
   }
   const chunks = [];
   let bytes = 0;
   for await (const chunk of response) {
     bytes += chunk.length;
-    if (bytes > MAX_BYTES) throw new Error('Text source response too large');
+    if (bytes > MAX_BYTES) throw Object.assign(new Error('Text source response too large'), { code: 'SOURCE_SIZE' });
     chunks.push(chunk);
   }
   const input = Buffer.concat(chunks, bytes);
@@ -71,7 +74,7 @@ async function consume(response) {
     case 'gzip': output = gunzipSync(input, options); break;
     case 'br': output = brotliDecompressSync(input, options); break;
     case 'deflate': output = inflateSync(input, options); break;
-    default: throw new Error('Unsupported text source encoding');
+    default: throw Object.assign(new Error('Unsupported text source encoding'), { code: 'SOURCE_ENCODING' });
   }
   return new TextDecoder('utf-8', { fatal: true }).decode(output);
 }

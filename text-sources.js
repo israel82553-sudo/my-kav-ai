@@ -1,7 +1,7 @@
 const { randomBytes } = require('node:crypto');
 const { load } = require('cheerio');
 const { fetchTextDocument, publicTextUrl } = require('./text-source-http');
-const { announcement, read, safeText, say } = require('./yemot-tts');
+const { announcement, normalizeUpdateText, read, safeText, say, splitUpdatePrompt } = require('./yemot-tts');
 
 const MAX_ROWS = 1000;
 const MAX_CALLS = 100;
@@ -117,12 +117,12 @@ function extractUpdates(document, source) {
   for (const row of rows) {
     const value = name => source.fields[name] === undefined ? '' : clean(fieldValue(row, source.fields[name]));
     const id = value('id');
-    const body = value('text');
+    const body = normalizeUpdateText(value('text').slice(0, 4000));
     const date = parseDate(value('date'), source.dateFormat);
-    if (!id || id.length > 200 || !safeText(body) || !date) continue;
+    if (!id || id.length > 200 || !/[\p{L}\p{N}]/u.test(body) || !date) continue;
     const existing = byId.get(id);
     if (existing && existing.published >= date.published) continue;
-    byId.set(id, { id, body: body.slice(0, 4000), title: value('title').slice(0, 200),
+    byId.set(id, { id, body, title: value('title').slice(0, 200),
       author: value('author').slice(0, 200), ...date });
   }
   const direction = source.order === 'oldest' ? 1 : -1;
@@ -130,8 +130,34 @@ function extractUpdates(document, source) {
 }
 
 async function readSource(source, fetchDocument) {
+  const started = performance.now();
   const accept = source.format === 'json' ? 'application/json' : 'text/html, application/xhtml+xml';
-  return extractUpdates(await fetchDocument(source.url, accept), source);
+  const elapsed = () => Math.round(performance.now() - started);
+  let document;
+  try {
+    document = await fetchDocument(source.url, accept);
+  } catch (error) {
+    let failure = 'transport';
+    if (error?.name === 'TimeoutError' || ['ABORT_ERR', 'ETIMEDOUT'].includes(error?.code)) failure = 'timeout';
+    else if (error?.code === 'SOURCE_DNS') failure = 'dns';
+    else if (error?.code === 'SOURCE_HTTP') failure = 'http_status';
+    else if (['SOURCE_SIZE', 'ERR_BUFFER_TOO_LARGE'].includes(error?.code)) failure = 'size';
+    else if (['SOURCE_ENCODING', 'ERR_ENCODING_INVALID_ENCODED_DATA', 'Z_DATA_ERROR'].includes(error?.code)) failure = 'encoding';
+    const httpStatus = failure === 'http_status' && Number.isInteger(error.status) ? error.status : undefined;
+    return { diagnostics: { sourceMs: elapsed(), failure, httpStatus } };
+  }
+  const sourceMs = elapsed();
+  try {
+    const items = extractUpdates(document, source);
+    return { items, diagnostics: { sourceMs, items: items.length } };
+  } catch {
+    return { diagnostics: { sourceMs, failure: 'invalid_document' } };
+  }
+}
+
+function sendReply(res, body, outcome, status = 200) {
+  Object.assign(res.locals.textIvr, { outcome, command: body.split('=', 1)[0], replyBytes: Buffer.byteLength(body) });
+  return res.status(status).send(body);
 }
 
 function installTextSources(app, { config, ivrKey, safeEq, parseForm, fetchDocument = fetchTextDocument }) {
@@ -150,84 +176,122 @@ function installTextSources(app, { config, ivrKey, safeEq, parseForm, fetchDocum
   }
   if (ivrKey && sources.size) setInterval(expireCalls, 60_000).unref();
 
-  function play(state, prefix = '') {
+  function play(state, res) {
     state.nonce = 'T' + randomBytes(8).toString('hex');
     state.expires = Date.now() + CALL_MS;
-    const item = state.items[state.index];
-    state.reply = read(prefix + announcement(item), state.nonce, '0123', 3, { confirm: false });
-    return state.reply;
+    const wait = state.part + 1 < state.parts.length ? 1 : 3;
+    state.reply = read(state.parts[state.part], state.nonce, '0123', wait, { confirm: false });
+    return respondWithPlayback(state, res);
   }
 
-  app.post('/content/text/:source', parseForm, async (req, res) => {
+  function respondWithPlayback(state, res) {
+    Object.assign(res.locals.textIvr, { update: state.index + 1, part: state.part + 1, parts: state.parts.length });
+    return sendReply(res, state.reply, 'playback');
+  }
+
+  function startUpdate(state, prefix = '') {
+    state.part = 0;
+    state.parts = splitUpdatePrompt(normalizeUpdateText(prefix + announcement(state.items[state.index])));
+  }
+
+  app.all('/content/text/:source', (req, res, next) => {
+    const id = req.params.source;
+    const started = performance.now();
+    const entry = { requestId: randomBytes(8).toString('hex'), source: sources.has(id) ? id : 'unknown',
+      method: req.method === 'POST' ? 'POST' : 'other' };
+    res.locals.textIvr = entry;
     res.type('text/plain').set('Cache-Control', 'no-store');
+    console.info('text-ivr request', JSON.stringify(entry));
+    res.once('close', () => console.info('text-ivr response', JSON.stringify({
+      ...entry, durationMs: Math.round(performance.now() - started), status: res.statusCode, finished: res.writableFinished
+    })));
+    if (req.method !== 'POST') {
+      return sendReply(res.set('Allow', 'POST'), 'noop=method not allowed', 'post_required', 405);
+    }
+    return next();
+  });
+
+  app.post('/content/text/:source', parseForm, async (req, res) => {
+    const log = res.locals.textIvr;
     const { TextSourceKey, ...q } = req.body || {};
     if (!ivrKey || typeof TextSourceKey !== 'string' || !safeEq(TextSourceKey, ivrKey)) {
-      return res.status(403).send('noop=unauthorized');
+      return sendReply(res, 'noop=unauthorized', ivrKey ? 'unauthorized' : 'missing_key', 403);
     }
     const source = sources.get(req.params.source);
-    if (!source) return res.send(say('מקור העדכונים אינו מוגדר'));
+    if (!source) return sendReply(res, say('מקור העדכונים אינו מוגדר'), 'missing_source');
     if (typeof q.ApiCallId !== 'string' || !/^[\w.-]{1,128}$/.test(q.ApiCallId)) {
-      return res.send(say('מזהה השיחה חסר'));
+      return sendReply(res, say('מזהה השיחה חסר'), 'invalid_call_id');
     }
     const phone = typeof q.ApiPhone === 'string' ? q.ApiPhone : '';
     const callKey = JSON.stringify([req.params.source, phone, q.ApiCallId]);
     expireCalls();
+    let state = calls.get(callKey);
     if (q.hangup === 'yes') {
+      log.playbackId = state?.trace;
       calls.delete(callKey);
-      return res.send('noop=bye');
+      return sendReply(res, 'noop=bye', 'hangup');
     }
 
-    let state = calls.get(callKey);
     const hasCallback = Object.keys(q).some(name => CALLBACK.test(name));
-    if (state?.finished) {
-      if (hasCallback) return res.send(state.reply);
+    log.step = hasCallback ? 'callback' : 'entry';
+    if (state?.finished && hasCallback) {
+      log.playbackId = state.trace;
+      return sendReply(res, state.reply, 'end');
+    }
+    if (state && !hasCallback && !state.loading) {
       calls.delete(callKey);
       state = undefined;
     }
     if (!state) {
       if (hasCallback) {
-        return res.send(say('ההשמעה הופסקה. אפשר להיכנס מחדש לשלוחה'));
+        return sendReply(res, say('ההשמעה הופסקה. אפשר להיכנס מחדש לשלוחה'), 'missing_snapshot');
       }
-      if (calls.size >= MAX_CALLS) return res.send(say('השלוחה עמוסה כרגע. אפשר לנסות שוב בעוד רגע'));
-      state = { index: 0, expires: Date.now() + CALL_MS, loading: readSource(source, fetchDocument) };
+      if (calls.size >= MAX_CALLS) {
+        return sendReply(res, say('השלוחה עמוסה כרגע. אפשר לנסות שוב בעוד רגע'), 'busy');
+      }
+      state = { index: 0, expires: Date.now() + CALL_MS, trace: log.requestId, loading: readSource(source, fetchDocument) };
       calls.set(callKey, state);
     }
+    log.playbackId = state.trace;
     if (state.loading) {
-      try {
-        state.items = await state.loading;
-      } catch {
-        if (calls.get(callKey) === state) calls.delete(callKey);
-        return res.send(say('לא ניתן לקרוא עדכונים מהמקור כרגע'));
-      }
-      if (calls.get(callKey) !== state) return res.send('noop=bye');
-      state.loading = null;
-      if (!state.items.length) {
+      const { items, diagnostics } = await state.loading;
+      Object.assign(log, diagnostics);
+      if (calls.get(callKey) !== state) return sendReply(res, 'noop=bye', 'snapshot_closed');
+      if (!items?.length) {
         calls.delete(callKey);
-        return res.send(say('לא נמצאו עדכונים עם טקסט ותאריך תקינים'));
+        if (!items) return sendReply(res, say('לא ניתן לקרוא עדכונים מהמקור כרגע'), 'source_failed');
+        return sendReply(res, say('לא נמצאו עדכונים עם טקסט ותאריך תקינים'), 'empty_source');
       }
-      if (!state.reply) state.reply = play(state, source.label +
-        '. לעדכון הבא הקישו 1. לקודם הקישו 2. להשמעה חוזרת הקישו 3. ליציאה הקישו 0. ');
+      if (state.loading) {
+        state.items = items;
+        state.loading = null;
+        startUpdate(state, source.label + '. לעדכון הבא הקישו 1. לקודם הקישו 2. להשמעה חוזרת הקישו 3. ליציאה הקישו 0. ');
+        return play(state, res);
+      }
     }
-    if (!Object.hasOwn(q, state.nonce)) return res.send(state.reply);
+    if (!Object.hasOwn(q, state.nonce)) return respondWithPlayback(state, res);
     function finish(message) {
       const reply = say(message);
-      // Keep only the terminal reply for retries, without retaining the feed items.
-      calls.set(callKey, { finished: true, reply, expires: Date.now() + 60_000 });
-      return res.send(reply);
+      calls.set(callKey, { finished: true, reply, trace: state.trace, expires: Date.now() + 60_000 });
+      return sendReply(res, reply, 'end');
     }
     const key = q[state.nonce];
     if (key === '0') return finish('סיום העדכונים');
+    if (key === 'None' && state.part + 1 < state.parts.length) {
+      state.part++;
+      return play(state, res);
+    }
     if (key === '1' || key === 'None') {
       if (state.index + 1 >= state.items.length) return finish('הגעתם לסוף העדכונים');
       state.index++;
     } else if (key === '2') {
       state.index = Math.max(0, state.index - 1);
     } else if (key !== '3') {
-      return res.send(state.reply);
+      return respondWithPlayback(state, res);
     }
-    return res.send(play(state));
-  }, (error, _req, res, _next) => res.status(error.status === 413 ? 413 : 400)
-    .type('text/plain').set('Cache-Control', 'no-store').send('noop=invalid request'));
+    startUpdate(state);
+    return play(state, res);
+  }, (error, _req, res, _next) => sendReply(res, 'noop=invalid request', 'invalid_form', error.status === 413 ? 413 : 400));
 }
 
 module.exports = { installTextSources };

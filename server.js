@@ -5,6 +5,7 @@ const net = require('net');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { performance } = require('node:perf_hooks');
 const { createWebSearch, israelDate, webRequest } = require('./web-search');
 const { installResumeRoute } = require('./yemot-resume');
 const { installSportsRoutes } = require('./sports-content');
@@ -2065,6 +2066,66 @@ const sports = installSportsRoutes(app, {
     },
     put: (name, value) => uploadText(name, JSON.stringify(value), Date.now() + 9000, sportsPath)
   } : null
+});
+
+const PLAYFILE_TRIAL_EXT = '/3/3';
+const PLAYFILE_TRIAL_TARGET = '/3/3/1';
+const PLAYFILE_TRIAL_FILE = '002.tts';
+const PLAYFILE_TRIAL_TEXT = 'זהו עדכון מדומה שנוסף אוטומטית לשלוחת הניסוי. אפשר לשנות את מהירות ההשמעה ולעבור לקובץ הבא. בכניסה נוספת, העדכון הזה יושמע מהקובץ שכבר נשמר.';
+let playfileTrialRefresh;
+
+async function refreshPlayfileTrial() {
+  const started = performance.now();
+  const deadline = Date.now() + 4500;
+  const options = { headers: { authorization: TOKEN }, redirect: 'error' };
+  const directory = new URL('GetIVR2Dir', YM);
+  directory.searchParams.set('path', 'ivr2:' + PLAYFILE_TRIAL_EXT);
+  const response = await http(directory, options, 2500, deadline);
+  const listing = await response.json();
+  if (!response.ok || listing.responseStatus !== 'OK' || !Array.isArray(listing.files)) {
+    throw new Error('listing_failed');
+  }
+  const names = new Set(listing.files.map(file => file?.name));
+  if (!names.has('000.tts') || !names.has('001.tts') || names.has('002.wav')) {
+    throw new Error('unexpected_trial_files');
+  }
+  const checkMs = Math.round(performance.now() - started);
+  if (names.has(PLAYFILE_TRIAL_FILE)) return { outcome: 'unchanged', checkMs, writeMs: 0 };
+
+  const writeStarted = performance.now();
+  const result = await http(new URL('UploadTextFile', YM), {
+    ...options,
+    method: 'POST',
+    body: new URLSearchParams({ what: yp(PLAYFILE_TRIAL_FILE, PLAYFILE_TRIAL_EXT), contents: PLAYFILE_TRIAL_TEXT })
+  }, 2500, deadline);
+  if (!result.ok || (await result.json()).responseStatus !== 'OK') throw new Error('upload_failed');
+  return { outcome: 'created', checkMs, writeMs: Math.round(performance.now() - writeStarted) };
+}
+
+app.post('/content/playfile-trial', async (req, res) => {
+  res.type('text/plain').set('Cache-Control', 'no-store');
+  const { ApiExtension, TextSourceKey, hangup } = req.body || {};
+  const key = process.env.TEXT_SOURCES_IVR_KEY;
+  if (!TOKEN || !key || typeof TextSourceKey !== 'string' || !safeEq(TextSourceKey, key) ||
+      typeof ApiExtension !== 'string' || ApiExtension.replace(/^\/+|\/+$/g, '') !== '3/3') {
+    return res.status(403).send('noop=unauthorized');
+  }
+  if (hangup === 'yes') return res.send('noop=bye');
+
+  const started = performance.now();
+  const shared = Boolean(playfileTrialRefresh);
+  playfileTrialRefresh ??= refreshPlayfileTrial().finally(() => { playfileTrialRefresh = null; });
+  let result;
+  try {
+    result = await playfileTrialRefresh;
+    res.set('Server-Timing', 'check;dur=' + result.checkMs + ', write;dur=' + result.writeMs);
+  } catch (error) {
+    const reasons = ['listing_failed', 'unexpected_trial_files', 'upload_failed'];
+    result = { outcome: 'fallback', reason: reasons.includes(error?.message) ? error.message : 'request_failed' };
+  }
+  res.set('X-Playfile-Trial-Outcome', result.outcome);
+  console.log('Playfile trial', JSON.stringify({ ...result, shared, totalMs: Math.round(performance.now() - started) }));
+  return res.send('go_to_folder=' + PLAYFILE_TRIAL_TARGET);
 });
 
 app.all('/podcast-control', async (req, res) => {

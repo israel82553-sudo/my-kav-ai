@@ -34,7 +34,9 @@ function phone({ replies = [], keys = 'test-key', withTts = false, env = {} } = 
     }
     const type = destination.hostname === 'www.call2all.co.il' ? 'yemot' : 'gemini';
     calls.push({ type, path: destination.pathname, query: destination.search, method: options.method,
-      body: typeof options.body === 'string' ? JSON.parse(options.body) : null });
+      body: typeof options.body === 'string' ? JSON.parse(options.body) : null,
+      form: options.body instanceof URLSearchParams ? Object.fromEntries(options.body) : null,
+      authorization: options.headers?.authorization });
     assert.ok(replies.length, 'Unexpected network request: ' + destination.hostname);
     const reply = replies.shift();
     return Buffer.isBuffer(reply) ? new Response(reply) : Response.json(reply);
@@ -179,6 +181,50 @@ test('configured text routes reject local hosts and accept the key only in the P
   });
   assert.equal(wrong.status, 403);
   assert.equal(p.calls.length, 0);
+});
+
+test('only 3/3 can run the playfile trial and its second visit reuses the written file', async t => {
+  const files = [{ name: '001.tts' }, { name: '000.tts' }];
+  const p = phone({
+    env: { YEMOT_TOKEN: 'trial-token', TEXT_SOURCES_IVR_KEY: 'trial-key' },
+    replies: [
+      { responseStatus: 'OK', files },
+      { responseStatus: 'OK' },
+      { responseStatus: 'OK', files: [{ name: '002.tts' }, ...files] },
+      { responseStatus: 'OK', files: [{ name: '002.wav' }, ...files] }
+    ]
+  });
+  const server = require('node:http').createServer(p.app);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const url = 'http://127.0.0.1:' + server.address().port + '/content/playfile-trial';
+  const call = fields => fetch(url, { method: 'POST', body: new URLSearchParams({
+    ApiExtension: '/3/3', TextSourceKey: 'trial-key', ...fields
+  }) });
+  assert.equal((await call({ ApiExtension: '/3/2' })).status, 403);
+  assert.equal((await call({ TextSourceKey: 'wrong' })).status, 403);
+  assert.equal(await (await call({ hangup: 'yes' })).text(), 'noop=bye');
+  assert.equal(p.calls.length, 0);
+
+  const first = await call({});
+  assert.equal(await first.text(), 'go_to_folder=/3/3/1');
+  assert.equal(first.headers.get('x-playfile-trial-outcome'), 'created');
+  assert.match(first.headers.get('server-timing'), /^check;dur=\d+, write;dur=\d+$/);
+  assert.equal(p.calls[1].form.what, 'ivr2:/3/3/002.tts');
+  assert.match(p.calls[1].form.contents, /עדכון מדומה/);
+
+  const next = await call({ ApiExtension: '3/3' });
+  assert.equal(await next.text(), 'go_to_folder=/3/3/1');
+  assert.equal(next.headers.get('x-playfile-trial-outcome'), 'unchanged');
+  assert.match(next.headers.get('server-timing'), /write;dur=0$/);
+
+  const fallback = await call({});
+  assert.equal(await fallback.text(), 'go_to_folder=/3/3/1');
+  assert.equal(fallback.headers.get('x-playfile-trial-outcome'), 'fallback');
+  assert.deepEqual(p.calls.map(call => call.path), [
+    '/ym/api/GetIVR2Dir', '/ym/api/UploadTextFile', '/ym/api/GetIVR2Dir', '/ym/api/GetIVR2Dir'
+  ]);
+  assert.ok(p.calls.every(call => call.authorization === 'trial-token' && !call.query.includes('trial-token')));
 });
 
 test('a current keypad question goes directly to search and speaks verified details', async () => {

@@ -53,6 +53,7 @@ function phone({ replies = [], keys = 'test-key', withTts = false, env = {} } = 
       if (name === './yemot-resume') return require('../yemot-resume');
       if (name === './sports-content') return require('../sports-content');
       if (name === './text-sources') return require('../text-sources');
+      if (name === './telegram-playfile') return require('../telegram-playfile');
       if (name === './web-search') {
         return {
           ...routing, israelDate: () => routing.israelDate(fixtureDate),

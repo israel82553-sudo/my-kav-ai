@@ -10,6 +10,7 @@ const { createWebSearch, israelDate, webRequest } = require('./web-search');
 const { installResumeRoute } = require('./yemot-resume');
 const { installSportsRoutes } = require('./sports-content');
 const { installTextSources } = require('./text-sources');
+const { createTelegramPlayfile } = require('./telegram-playfile');
 const execFileP = require('util').promisify(require('child_process').execFile);
 // ffmpeg comes from the ffmpeg-static package (no system install needed); without it only mp3/wav files can be played
 const FFMPEG = process.env.FFMPEG_PATH || (() => { try { return require('ffmpeg-static'); } catch (e) { return null; } })();
@@ -53,6 +54,7 @@ installTextSources(app, {
   config: process.env.TEXT_SOURCES_CONFIG,
   ivrKey: process.env.TEXT_SOURCES_IVR_KEY,
   safeEq,
+  classicPlayer: TOKEN ? createTelegramPlayfile({ request: requestTelegramPlayer }) : undefined,
   parseForm: express.urlencoded({ extended: false, limit: '16kb' })
 });
 app.use(express.urlencoded({ extended: true }));
@@ -2067,6 +2069,21 @@ const sports = installSportsRoutes(app, {
     put: (name, value) => uploadText(name, JSON.stringify(value), Date.now() + 9000, sportsPath)
   } : null
 });
+
+async function requestTelegramPlayer(command, params, { post, text, deadline }) {
+  const url = new URL(command, YM);
+  const fields = new URLSearchParams(params);
+  const options = { headers: { authorization: TOKEN }, redirect: 'error' };
+  if (post) Object.assign(options, { method: 'POST', body: fields });
+  else url.search = fields;
+  const response = await http(url, options, 4500, deadline);
+  if (!response.ok) throw new Error('yemot_http_failure');
+  const body = await readTextLimited(response, 256 * 1024);
+  if (text) return body;
+  const data = JSON.parse(body);
+  if (data.responseStatus !== 'OK') throw new Error('yemot_request_failed');
+  return data;
+}
 
 const PLAYFILE_TRIAL_EXT = '/3/3';
 const PLAYFILE_TRIAL_TARGET = '/3/3/1';

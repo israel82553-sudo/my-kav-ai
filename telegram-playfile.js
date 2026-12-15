@@ -32,7 +32,8 @@ function createTelegramPlayfile({ request, now = Date.now, report = console.info
     const data = await request('GetIVR2Dir', { path: 'ivr2:' + folder }, { deadline });
     if (!Array.isArray(data.files)) throw new Error('invalid_listing');
     const files = data.files.map(file => file?.name);
-    if (!files.includes('ext.ini') || files.some(name =>
+    // GetIVR2Dir lists INI files separately from the playable files.
+    if (files.some(name =>
       name !== 'ext.ini' && !TRACK.test(name) && !SNAPSHOT.test(name))) {
       throw new Error('unexpected_player_files');
     }
@@ -63,8 +64,8 @@ function createTelegramPlayfile({ request, now = Date.now, report = console.info
     if (!candidate) return { outcome: 'players_busy' };
 
     const pathOf = name => 'ivr2:' + candidate.folder + '/' + name;
-    const config = await request('DownloadFile', { path: pathOf('ext.ini') }, { text: true, deadline });
-    const settings = config.split(/\r?\n/).map(line => line.trim());
+    const config = await request('GetTextFile', { what: pathOf('ext.ini') }, { deadline });
+    const settings = typeof config.contents === 'string' ? config.contents.split(/\r?\n/).map(line => line.trim()) : [];
     if (!settings.includes(OWNER) || !settings.includes('type=playfile')) throw new Error('unmanaged_player');
     const stale = candidate.files.filter(name => SNAPSHOT.test(name) || (TRACK.test(name) && !files.has(name)));
     if (stale.length) {

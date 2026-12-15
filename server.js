@@ -2070,7 +2070,7 @@ const sports = installSportsRoutes(app, {
   } : null
 });
 
-async function requestTelegramPlayer(command, params, { post, text, deadline }) {
+async function requestTelegramPlayer(command, params, { post, deadline }) {
   const url = new URL(command, YM);
   const fields = new URLSearchParams(params);
   const options = { headers: { authorization: TOKEN }, redirect: 'error' };
@@ -2079,7 +2079,6 @@ async function requestTelegramPlayer(command, params, { post, text, deadline }) 
   const response = await http(url, options, 4500, deadline);
   if (!response.ok) throw new Error('yemot_http_failure');
   const body = await readTextLimited(response, 256 * 1024);
-  if (text) return body;
   const data = JSON.parse(body);
   if (data.responseStatus !== 'OK') throw new Error('yemot_request_failed');
   return data;

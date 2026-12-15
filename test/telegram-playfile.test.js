@@ -24,8 +24,11 @@ function yemot() {
     }
     const [, folder, filename] = /^ivr2:(\/3\/3\/[23])(?:\/(.*))?$/.exec(params.path ?? params.what);
     const files = storage.get(folder);
-    if (command === 'GetIVR2Dir') return { files: Array.from(files.keys(), name => ({ name })) };
-    if (command === 'DownloadFile') return files.get(filename);
+    if (command === 'GetIVR2Dir') return {
+      files: [...files.keys()].filter(name => !name.endsWith('.ini')).map(name => ({ name })),
+      ini: [{ name: 'ext.ini' }]
+    };
+    if (command === 'GetTextFile') return { contents: files.get(filename) };
     assert.equal(command, 'UploadTextFile');
     if (mock.failWrite && filename.endsWith('.tts')) throw new Error('upload failed');
     files.set(filename, params.contents);

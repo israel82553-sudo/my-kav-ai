@@ -82,6 +82,29 @@ test('HTML rules extract text and metadata, and IVR keys navigate a snapshot wit
   assert.equal(line.fetches.length, 2);
 });
 
+test('Telegram opt-in refreshes before each native handoff and falls back to fresh API playback', async t => {
+  const itemsSeen = [];
+  const line = await createLine(t, {
+    configs: [{ ...configs[0], id: 'telegram' }, configs[1]],
+    transport: { classicPlayer: async items => {
+      itemsSeen.push(items);
+      if (itemsSeen.length === 1) return { folder: '/3/3/2', outcome: 'published' };
+      return { outcome: 'refresh_in_progress' };
+    } }
+  });
+  const optIn = { TextSourcePlayer: 'classic', ApiExtension: '/3/2' };
+  assert.equal((await line.call('telegram', optIn, { secret: 'wrong' })).status, 403);
+  assert.match((await line.call('telegram', { ...optIn, ApiExtension: '/1' })).text, /^read=/);
+  assert.match((await line.call('telegram', { ApiExtension: '/3/2' })).text, /^read=/);
+  assert.equal(itemsSeen.length, 0);
+  assert.equal((await line.call('telegram', optIn)).text, 'go_to_folder=/3/3/2');
+  const fallback = (await line.call('telegram', optIn)).text;
+  assert.match(fallback, /^read=/);
+  assert.match((await line.call('telegram', { ...optIn, [nonce(fallback)]: '1' })).text, /^read=/);
+  assert.equal(line.fetches.length, 4);
+  assert.equal(itemsSeen.length, 2);
+});
+
 test('JSON rules support nested fields, reject malformed records and deduplicate by ID', async t => {
   const line = await createLine(t);
   const first = (await line.call('json')).text;

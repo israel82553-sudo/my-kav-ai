@@ -160,7 +160,7 @@ function sendReply(res, body, outcome, status = 200) {
   return res.status(status).send(body);
 }
 
-function installTextSources(app, { config, ivrKey, safeEq, parseForm, fetchDocument = fetchTextDocument }) {
+function installTextSources(app, { config, ivrKey, safeEq, parseForm, fetchDocument = fetchTextDocument, classicPlayer }) {
   const calls = new Map();
   let sources;
   try {
@@ -249,13 +249,27 @@ function installTextSources(app, { config, ivrKey, safeEq, parseForm, fetchDocum
       if (calls.size >= MAX_CALLS) {
         return sendReply(res, say('השלוחה עמוסה כרגע. אפשר לנסות שוב בעוד רגע'), 'busy');
       }
-      state = { index: 0, expires: Date.now() + CALL_MS, trace: log.requestId, loading: readSource(source, fetchDocument) };
+      const wantsClassic = classicPlayer && req.params.source === 'telegram' && q.TextSourcePlayer === 'classic' &&
+        typeof q.ApiExtension === 'string' && /^\/?3\/[23]\/?$/.test(q.ApiExtension);
+      const loading = readSource(source, fetchDocument).then(async result => {
+        if (wantsClassic && result.items?.length) {
+          const waitMs = Math.min(2500, 4500 - result.diagnostics.sourceMs);
+          try {
+            result.classic = await classicPlayer(result.items, waitMs);
+          } catch {
+            result.classic = { outcome: 'refresh_failed' };
+          }
+        }
+        return result;
+      });
+      state = { index: 0, expires: Date.now() + CALL_MS, trace: log.requestId, loading };
       calls.set(callKey, state);
     }
     log.playbackId = state.trace;
     if (state.loading) {
-      const { items, diagnostics } = await state.loading;
+      const { items, diagnostics, classic } = await state.loading;
       Object.assign(log, diagnostics);
+      if (classic) log.classic = classic.outcome;
       if (calls.get(callKey) !== state) return sendReply(res, 'noop=bye', 'snapshot_closed');
       if (!items?.length) {
         calls.delete(callKey);
@@ -265,10 +279,16 @@ function installTextSources(app, { config, ivrKey, safeEq, parseForm, fetchDocum
       if (state.loading) {
         state.items = items;
         state.loading = null;
+        if (classic?.folder) {
+          state.reply = 'go_to_folder=' + classic.folder;
+          state.finished = true;
+          return sendReply(res, state.reply, 'classic_player');
+        }
         startUpdate(state, source.label + '. לעדכון הבא הקישו 1. לקודם הקישו 2. להשמעה חוזרת הקישו 3. ליציאה הקישו 0. ');
         return play(state, res);
       }
     }
+    if (state.finished) return sendReply(res, state.reply, 'classic_player');
     if (!Object.hasOwn(q, state.nonce)) return respondWithPlayback(state, res);
     function finish(message) {
       const reply = say(message);
